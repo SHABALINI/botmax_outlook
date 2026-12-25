@@ -17,9 +17,17 @@ test('EJS, ресурсы Vite и /health без настроенной базы
   const page = await fetch(url);
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /Почта ВятГУ/);
-  for (const path of ['/assets/app.js', '/assets/app.css']) {
+  assert.match(html, /data-mode="demo"/);
+  assert.match(html, /Ассистент/);
+  for (const path of ['/assets/mail.js', '/assets/mail.css']) {
     assert.ok(html.includes(path));
+    assert.equal((await fetch(url + path)).status, 200);
+  }
+  assert.match(await (await fetch(url + '/mail')).text(), /data-mode="unconfigured"/);
+  const diagnostics = await (await fetch(url + '/status')).text();
+  assert.match(diagnostics, /Почта ВятГУ/);
+  for (const path of ['/assets/app.js', '/assets/app.css']) {
+    assert.ok(diagnostics.includes(path));
     assert.equal((await fetch(url + path)).status, 200);
   }
   assert.deepEqual(await (await fetch(url + '/health')).json(), { status: 'ok', database: 'unconfigured' });

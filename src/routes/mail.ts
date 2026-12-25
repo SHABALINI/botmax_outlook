@@ -1,4 +1,6 @@
-import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express';
+import { createHmac } from 'node:crypto';
+import { LinkError } from '../database/links.js';
+import { json, Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
 import type { MailAccount, MailDetail } from '../../shared/types/mail.js';
 import type { mailStore } from '../database/mail.js';
@@ -17,6 +19,7 @@ const empty = z.strictObject({});
 export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<typeof configSchema>,
   google: Access = googleAccess(config)) {
   const router = Router();
+  const links = store.links(config.SESSION_SECRET);
   const sessions = new Sessions(config.SESSION_SECRET);
   const vault = tokenVault(config.TOKEN_ENCRYPTION_KEY);
 
@@ -29,7 +32,7 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     }
     next();
   });
-  router.get('/mail', (_req, res) => res.render('mail'));
+  router.get('/mail', (_req, res) => res.render('mail', { mode: 'gmail' }));
   router.get('/auth/google', (req, res) => {
     if (sessions.owner(req)) return res.redirect('/mail');
     const { state, verifier } = sessions.issue(req, res);
@@ -54,7 +57,7 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
   });
 
   type Context = { owner: Owner; email: string; refresh(): string; mailbox(): MailProvider };
-  const clients = new WeakMap<Owner, MailProvider>();
+  const clients = new WeakMap<Owner, { encrypted: string; client: MailProvider }>();
   const authorized = (handler: (req: Request, res: Response, context: Context) => unknown): RequestHandler =>
     async (req, res) => {
       const owner = sessions.owner(req);
@@ -62,17 +65,61 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
       if (!owner || !account) return res.status(401).json({ error: 'Подключите Gmail.' });
       const refresh = () => vault.decrypt(account.encryptedRefreshToken, account.subject);
       const mailbox = () => {
-        const client = clients.get(owner) ?? google.mailbox(refresh());
-        clients.set(owner, client);
+        if (account.needsLogin) throw new LinkError('Подключите Gmail снова.', 401);
+        const cached = clients.get(owner);
+        if (cached?.encrypted === account.encryptedRefreshToken) return cached.client;
+        const client = google.mailbox(refresh());
+        clients.set(owner, { encrypted: account.encryptedRefreshToken, client });
         return client;
       };
-      return handler(req, res, { owner, email: account.email, refresh, mailbox });
+      try {
+        return await handler(req, res, { owner, email: account.email, refresh, mailbox });
+      } catch (error) {
+        const response = (error as { response?: { status?: number; data?: { error?: string } } })?.response;
+        if (response?.status === 401 || response?.data?.error === 'invalid_grant') await store.revoked(account);
+        if (error instanceof LinkError && error.status === 401) sessions.logout(res, owner.accountId);
+        throw error;
+      }
     };
 
-  router.post('/auth/google/disconnect', authorized(async (req, res, { owner, refresh }) => {
-    if (req.get('Origin') !== localOrigin || req.get('X-Mail-Action') !== 'disconnect') {
+  const action = z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('preview'), code: z.string().trim().regex(/^[a-f0-9]{12}$/i) }),
+    z.strictObject({ action: z.literal('confirm'), ticket: z.string().length(43), consent: z.literal(true) }),
+    z.strictObject({ action: z.enum(['unlink', 'pause', 'resume']), linkId: z.uuid() }),
+  ]);
+  router.get('/api/max', authorized(async (req, res, { owner, email }) => {
+    if (!empty.safeParse(req.query).success) return res.sendStatus(400);
+    const preferencesKey = createHmac('sha256', config.SESSION_SECRET)
+      .update('preferences:' + owner.accountId).digest('base64url');
+    res.json({ email, ...await links.settings(owner), csrf: sessions.csrf(req), preferencesKey });
+  }));
+  const protectedAction: RequestHandler = (req, res, next) => {
+    const csrf = sessions.csrf(req);
+    if (!csrf) return res.status(401).json({ error: 'Подключите Gmail.' });
+    if (req.get('Origin') !== localOrigin || req.get('X-CSRF-Token') !== csrf ||
+      !empty.safeParse(req.query).success) {
       return res.status(403).json({ error: 'Запрос отклонён. Обновите страницу.' });
     }
+    next();
+  };
+  router.post('/api/max', protectedAction, json({ limit: '1kb' }), authorized(async (req, res, { owner, mailbox }) => {
+    const input = action.safeParse(req.body);
+    if (!input.success) return res.status(400).json({ error: 'Проверьте параметры запроса и формат кода.' });
+    const data = input.data;
+    const csrf = sessions.csrf(req)!;
+    if (data.action === 'preview') return res.json(await links.preview(owner, csrf, data.code));
+    const cursor = async () => {
+      const value = await mailbox().currentCursor();
+      if (sessions.csrf(req) !== csrf) throw new LinkError();
+      return value;
+    };
+    if (data.action === 'confirm') await links.confirm(owner, csrf, data.ticket, await cursor());
+    else await links.update(owner, data.linkId, data.action, data.action === 'resume' ? await cursor() : undefined);
+    res.json({ ok: true });
+  }));
+
+  router.post('/auth/google/disconnect', protectedAction, authorized(async (req, res, { owner, refresh }) => {
+    if (req.get('X-Mail-Action') !== 'disconnect') return res.sendStatus(403);
     await store.remove(owner);
     sessions.logout(res, owner.accountId);
     let revoked = false;
@@ -94,6 +141,12 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     await store.save(owner.accountId, result.messages);
     res.json(result);
   }));
+  // Избранное хранит только идентификаторы. Возвращаем метаданные из уже открытых страниц владельца.
+  router.post('/api/messages/saved', protectedAction, json({ limit: '48kb' }), authorized(async (req, res, { owner }) => {
+    const input = z.strictObject({ ids: z.array(params.shape.id).min(1).max(300) }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ error: 'Проверьте список писем.' });
+    res.json({ messages: await store.saved(owner, input.data.ids) });
+  }));
   router.get('/api/messages/:id', authorized(async (req, res, { owner, mailbox }) => {
     const input = params.safeParse(req.params);
     if (!input.success || !empty.safeParse(req.query).success) {
@@ -106,6 +159,10 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
   }));
 
   const errors: ErrorRequestHandler = (error, req, res, _next) => {
+    if (error instanceof LinkError) return res.status(error.status).json({ error: error.message });
+    if (error?.type === 'entity.parse.failed' || error?.type === 'entity.too.large') {
+      return res.status(400).json({ error: 'Некорректный запрос.' });
+    }
     const status = error?.response?.status;
     if (status === 401 || error?.response?.data?.error === 'invalid_grant') {
       const owner = sessions.owner(req);

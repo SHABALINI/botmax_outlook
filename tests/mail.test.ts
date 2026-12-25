@@ -12,7 +12,7 @@ import { decodeHeader, readText } from '../src/providers/mime.js';
 import { mailRouter } from '../src/routes/mail.js';
 import { connectDatabase } from '../src/database/client.js';
 import { mailStore } from '../src/database/mail.js';
-import { users, messages } from '../src/database/schema.js';
+import { users, messages, linkRequests, accounts } from '../src/database/schema.js';
 
 const config = {
   GOOGLE_CLIENT_ID: 'fixture', GOOGLE_CLIENT_SECRET: 'fixture',
@@ -94,6 +94,8 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
         externalId, subject: 'Тест', sender: 'Тест', receivedAt: new Date().toISOString(),
       });
       return {
+        changes: async cursor => ({ cursor, messages: [] }),
+        currentCursor: async () => '100',
         profile: async () => ({ email: 'test@example.invalid' }), metadata,
         async list({ pageToken }) {
           if (expired) throw { response: { status: 400, data: { error: 'invalid_grant' } } };
@@ -108,10 +110,10 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
-  async function call(path: string, cookie = '', headers: Record<string, string> = {}) {
-    const req = request({ host: '127.0.0.1', port, path, method: path.endsWith('disconnect') ? 'POST' : 'GET',
+  async function call(path: string, cookie = '', headers: Record<string, string> = {}, payload?: object) {
+    const req = request({ host: '127.0.0.1', port, path, method: payload || path.endsWith('disconnect') ? 'POST' : 'GET',
       headers: { Host: 'localhost:3000', cookie, ...headers } });
-    req.end();
+    req.end(payload && JSON.stringify(payload));
     const [res] = await once(req, 'response');
     let body = '';
     for await (const chunk of res) body += chunk;
@@ -136,6 +138,7 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
       assert.equal((await call(path)).status, 401);
     }
     assert.equal((await call('/mail', '', { Host: 'example.invalid' })).status, 404);
+    assert.match((await call('/mail')).body, /data-mode="gmail"/);
     const start = await call('/auth/google');
     assert.equal((await call('/auth/google/callback?' + start.location.split('?')[1] +
       '&error=access_denied', start.cookie)).location, '/mail?error=denied');
@@ -154,16 +157,85 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
     assert.equal((await call('/api/messages/a', a.cookie)).status, 200);
     assert.equal((await call('/api/messages?accountId=' + a.owner.accountId, b.cookie)).status, 400);
     assert.match((await call('/api/messages?pageToken=next', b.cookie)).body, /bnext/);
+    const links = store.links(config.SESSION_SECRET);
+    const settings = async (cookie: string) => JSON.parse((await call('/api/max', cookie)).body);
+    const prefs = (await settings(a.cookie)).preferencesKey;
+    assert.ok(prefs && prefs === (await settings(again.cookie)).preferencesKey);
+    assert.notEqual(prefs, (await settings(b.cookie)).preferencesKey);
+    const saved = (token: string, ids: string[]) => call('/api/messages/saved', a.cookie,
+      { Origin: localOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token }, { ids });
+    assert.equal((await saved('wrong', ['a'])).status, 403);
+    const token = (await settings(a.cookie)).csrf;
+    assert.equal((await saved(token, ['!'])).status, 400);
+    const items = JSON.parse((await saved(token, ['a', 'b', 'a'])).body).messages;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].externalId, 'a');
+    assert.equal(items[0].text, undefined);
+    const post = async (cookie: string, body: object, token?: string, origin = localOrigin) =>
+      call('/api/max', cookie, { Origin: origin, 'Content-Type': 'application/json',
+        'X-CSRF-Token': token ?? (await settings(cookie)).csrf }, body);
+    const preview = (code: string) => ({ action: 'preview', code });
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    const old = await links.issue(first);
+    await assert.rejects(links.issue(first));
+    await db.update(linkRequests).set({ issuedAt: new Date(0) }).where(eq(linkRequests.maxId, first));
+    const code = await links.issue(first);
+    assert.equal((await post(a.cookie, preview(old))).status, 409);
+    assert.equal((await post(a.cookie, preview(code), 'wrong')).status, 403);
+    assert.equal((await post(a.cookie, preview(code), undefined, 'https://example.invalid')).status, 403);
+    assert.equal((await post(a.cookie, { ...preview(code), maxId: second })).status, 400);
+    assert.equal((await post(a.cookie, preview(code), (await settings(b.cookie)).csrf)).status, 403);
+    const checked = await post(a.cookie, preview(code));
+    assert.equal(checked.status, 200);
+    assert.equal(JSON.parse(checked.body).maxId, first);
+    assert.equal((await settings(a.cookie)).enabled, false);
+    assert.equal((await post(b.cookie, preview(code))).status, 409);
+    const accept = { action: 'confirm', ticket: JSON.parse(checked.body).ticket, consent: true };
+    assert.equal((await post(b.cookie, accept)).status, 409);
+    assert.equal((await post(again.cookie, accept)).status, 409);
+    assert.equal((await post(a.cookie, { ...accept, consent: false })).status, 400);
+    const race = await Promise.all([post(a.cookie, accept), post(a.cookie, accept)]);
+    assert.deepEqual(race.map(r => r.status).sort(), [200, 409]);
+    assert.equal((await settings(a.cookie)).enabled, true);
+    assert.equal((await store.account(a.owner))?.syncCursor, '100');
+    await assert.rejects(links.issue(first));
+    const expiredCode = await links.issue(second);
+    await db.update(linkRequests).set({ expiresAt: new Date(0) }).where(eq(linkRequests.maxId, second));
+    assert.equal((await post(b.cookie, preview(expiredCode))).status, 409);
+    const another = await links.issue(second);
+    assert.equal((await post(a.cookie, preview(another))).status, 409);
+    assert.equal((await post(b.cookie, preview(another))).status, 200);
+    await links.unlink(first);
+    assert.equal((await settings(a.cookie)).maxId, null);
+    assert.equal((await post(a.cookie, accept)).status, 409);
+    assert.equal((await call('/api/messages', a.cookie)).status, 200);
+    const againCode = await links.issue(first);
+    const next = await post(a.cookie, preview(againCode));
+    assert.equal((await post(a.cookie, { ...accept, ticket: JSON.parse(next.body).ticket })).status, 200);
+    const { linkId } = await settings(a.cookie);
+    assert.equal((await post(b.cookie, { action: 'unlink', linkId })).status, 409);
+    assert.equal((await post(a.cookie, { action: 'pause', linkId })).status, 200);
+    assert.equal((await post(a.cookie, { action: 'resume', linkId })).status, 409);
+    assert.equal((await post(a.cookie, { action: 'resume', linkId: (await settings(a.cookie)).linkId })).status, 200);
+    await db.update(accounts).set({ attempts: 5 }).where(eq(accounts.id, b.owner.accountId));
+    assert.equal((await post(b.cookie, preview(another))).status, 429);
     const path = '/auth/google/disconnect';
     assert.equal((await call(path, a.cookie)).status, 403);
-    assert.equal((await call(path, a.cookie, { Origin: localOrigin, 'X-Mail-Action': 'disconnect' })).status, 200);
+    const csrf = JSON.parse((await call('/api/max', a.cookie)).body).csrf;
+    assert.equal((await call(path, a.cookie, { Origin: localOrigin, 'X-Mail-Action': 'disconnect' })).status, 403);
+    assert.equal((await call(path, a.cookie, { Origin: localOrigin, 'X-Mail-Action': 'disconnect', 'X-CSRF-Token': csrf })).status, 200);
     assert.equal(revoked, 'fixture-a');
+    assert.equal((await db.select().from(users).where(eq(users.maxId, first))).length, 0);
+    assert.equal((await db.select().from(messages).where(eq(messages.accountId, a.owner.accountId))).length, 0);
     assert.equal(await store.account(a.owner), undefined);
     assert.equal((await call('/api/account', again.cookie)).status, 401);
     assert.equal((await call('/api/account', b.cookie)).status, 200);
     expired = true;
     assert.equal((await call('/api/messages', b.cookie)).status, 401);
     assert.equal((await call('/api/account', b.cookie)).status, 401);
+    await store.remove(b.owner);
+    assert.equal((await db.select().from(linkRequests).where(eq(linkRequests.maxId, second))).length, 0);
   } finally {
     for (const id of owners) await db.delete(users).where(eq(users.id, id));
     await pool.end();
@@ -180,7 +252,7 @@ test('googleapis с синтетическим HTTP: профиль, тольк�
     if (url.pathname.endsWith('/profile')) return Response.json({ emailAddress: 'test@example.invalid' });
     if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'a' }], nextPageToken: 'two' });
     if (url.searchParams.get('format') === 'metadata') return Response.json({
-      internalDate: '1660000000000', payload: { headers: [{ name: 'From', value: 'Тест' }] },
+      internalDate: '1660000000000', labelIds: ['INBOX', 'UNREAD'], payload: { headers: [{ name: 'From', value: 'Тест' }] },
     });
     return Response.json({ payload: { mimeType: 'text/plain', body: { data: data('Здравствуйте') } } });
   } });
@@ -189,6 +261,7 @@ test('googleapis с синтетическим HTTP: профиль, тольк�
   const result = await provider.list({ pageToken: 'one' });
   assert.equal(result.messages[0]?.subject, '(Без темы)');
   assert.equal(result.messages[0]?.sender, 'Тест');
+  assert.equal(result.messages[0]?.unread, true);
   assert.equal(result.nextPageToken, 'two');
   assert.equal(calls.length, 3);
   assert.equal(calls[1]?.searchParams.get('maxResults'), '10');

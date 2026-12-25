@@ -8,6 +8,7 @@ const minute = 60_000;
 type Session = {
   expires: number;
   owner?: Owner;
+  csrf?: string;
   pending?: { state: string; verifier: string };
 };
 
@@ -57,7 +58,11 @@ export class Sessions {
   }
 
   login(req: Request, res: Response, owner: Owner) {
-    this.rotate(req, res, { owner, expires: Date.now() + 60 * minute });
+    this.rotate(req, res, { owner, csrf: random(), expires: Date.now() + 60 * minute });
+  }
+
+  csrf(req: Request) {
+    return this.read(req)?.session.csrf;
   }
 
   owner(req: Request) {

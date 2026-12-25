@@ -1,10 +1,11 @@
+import { LinkError, type linkStore } from '../database/links.js';
 import { Bot, Keyboard, type Context } from '@maxhub/max-bot-api-client-ts';
 import { demoMail } from '../demo.js';
 
 const welcome = [
   'Привет! 👋 Я почтовый бот для студентов ВятГУ.',
   'Отправь /demo, чтобы увидеть пример уведомления о новом письме.',
-  'Пока это демо. Доступа к твоей почте у меня нет.',
+  'В личном диалоге /connect привязывает Gmail, /status проверяет уведомления, /unlink отключает их и снимает привязку.',
 ].join('\n\n');
 
 export function registerDemo(bot: Bot, demoUrl?: string) {
@@ -26,4 +27,32 @@ export function registerDemo(bot: Bot, demoUrl?: string) {
     return ctx.reply(text, { attachments: [Keyboard.inlineKeyboard([[link]])] });
   });
   bot.catch(() => console.error('MAX: не удалось обработать событие'));
+}
+
+export function registerLinks(bot: Bot, links: ReturnType<typeof linkStore>) {
+  for (const command of ['connect', 'status', 'unlink']) {
+    bot.command(command, async ctx => {
+      const { sender, recipient } = ctx.message;
+      if (recipient.chat_type !== 'dialog' || !sender || sender.is_bot ||
+        !Number.isSafeInteger(sender.user_id) || sender.user_id <= 0) return;
+      const maxId = String(sender.user_id);
+      let text: string;
+      try {
+        if (command === 'connect') {
+          const code = await links.issue(maxId);
+          text = [
+            'Ваш ID MAX — ' + maxId, 'Код на 5 минут', code,
+            'На компьютере с сервером откройте /mail в обычном браузере и войдите в Gmail. Введите код и сверьте ID.',
+            'Никому не передавайте код. После подтверждения сюда придут отправитель, тема и время новых писем.',
+          ].join('\n');
+        } else if (command === 'unlink') {
+          await links.unlink(maxId);
+          text = 'Привязка и запросы отменены. Доступ Google сохранён.';
+        } else text = await links.status(maxId);
+      } catch (error) {
+        text = error instanceof LinkError ? error.message : 'Не удалось выполнить команду. Попробуйте позже.';
+      }
+      await ctx.reply(text, { disable_link_preview: true });
+    });
+  }
 }

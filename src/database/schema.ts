@@ -1,4 +1,4 @@
-import { boolean, index, pgEnum, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgEnum, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import { categories } from '../../shared/types/mail.js';
 
 export const category = pgEnum('category', categories);
@@ -6,7 +6,7 @@ export const category = pgEnum('category', categories);
 export const users = pgTable('users', {
   id: uuid().defaultRandom().primaryKey(),
   maxId: text('max_id').unique(),
-  notificationsEnabled: boolean('notifications_enabled').notNull().default(true),
+  notificationsEnabled: boolean('notifications_enabled').notNull().default(false),
 });
 
 export const accounts = pgTable('accounts', {
@@ -16,6 +16,12 @@ export const accounts = pgTable('accounts', {
   subject: text().notNull(),
   email: text().notNull(),
   encryptedRefreshToken: text('encrypted_refresh_token').notNull(),
+  linkId: uuid('link_id'),
+  attemptWindow: timestamp('attempt_window', { withTimezone: true }),
+  attempts: integer().notNull().default(0),
+  syncFailures: integer('sync_failures').notNull().default(0),
+  syncAfter: timestamp('sync_after', { withTimezone: true }),
+  needsLogin: boolean('needs_login').notNull().default(false),
   syncCursor: text('sync_cursor'),
   initializedAt: timestamp('initialized_at', { withTimezone: true }),
 }, table => [unique().on(table.provider, table.subject)]);
@@ -29,8 +35,19 @@ export const messages = pgTable('messages', {
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
   category: category().notNull().default('other'),
   notifyPending: boolean('notify_pending').notNull().default(false),
+  deliveryAttempts: integer('delivery_attempts').notNull().default(0),
+  retryAt: timestamp('retry_at', { withTimezone: true }),
   notifiedAt: timestamp('notified_at', { withTimezone: true }),
 }, table => [
   unique().on(table.accountId, table.externalId),
   index('inbox_idx').on(table.accountId, table.receivedAt),
 ]);
+
+export const linkRequests = pgTable('link_requests', {
+  maxId: text('max_id').primaryKey(),
+  digest: text().notNull().unique(),
+  issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+  confirmation: text().unique(),
+});

@@ -45,7 +45,35 @@ test('Публичный порт отдаёт только демо и CSS', as
   const url = 'http://127.0.0.1:' + address.port;
   assert.ok((await (await fetch(url)).text()).includes(demoMail.subject));
   assert.equal((await fetch(url + '/demo.css')).status, 200);
-  for (const path of ['/mail', '/api/account', '/api/messages', '/auth/google', '/.env', '/health', '/src/server.ts', '/auth/google/callback']) {
+  for (const path of ['/mail', '/api/max', '/api/account', '/api/messages', '/auth/google', '/.env', '/health', '/src/server.ts', '/auth/google/callback']) {
     assert.equal((await fetch(url + path)).status, 404);
   }
+});
+
+test('MAX SDK с имитацией: только dialog, идентичность отправителя из события', async () => {
+  const { registerLinks } = await import('../src/bot/max.js');
+  const bot = new Bot('test');
+  const calls: string[] = [];
+  const record = async (id: string) => { calls.push(id); return 'fixture'; };
+  registerLinks(bot, {
+    issue: record, status: record, unlink: async id => { await record(id); },
+    settings: async () => { throw Error(); }, preview: async () => { throw Error(); },
+    confirm: async () => {}, update: async () => {},
+  });
+  let replies = 0;
+  for (const chat_type of ['chat', 'channel', 'dialog'] as const) {
+    for (const text of ['/connect 789', '/connect', '/status', '/unlink']) {
+      const message = {
+        sender: { user_id: 123, name: 'test', first_name: 'test', username: null, is_bot: false, last_activity_time: 1 },
+        recipient: { chat_type, chat_id: 456, user_id: 789, post_id: null },
+        timestamp: 1, body: { mid: 'm', seq: 1, text },
+      };
+      const ctx = new Context({ update_type: 'message_created', message, timestamp: 1 }, bot.api);
+      ctx.reply = async () => { replies++; return message; };
+      await bot.middleware()(ctx, async () => {});
+    }
+    if (chat_type !== 'dialog') assert.equal(replies, 0);
+  }
+  assert.deepEqual(calls, ['123', '123', '123']);
+  assert.equal(replies, 3);
 });

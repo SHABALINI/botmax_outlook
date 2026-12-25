@@ -7,7 +7,7 @@ export function connectDatabase(url: string) {
   if (!z.url({ protocol: /^postgres(ql)?$/ }).safeParse(url).success) {
     throw new Error('Некорректный DATABASE_URL');
   }
-  const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, query_timeout: 3000 });
+  const pool = new pg.Pool({ connectionString: url, connectionTimeoutMillis: 3000, statement_timeout: 12000, query_timeout: 13000 });
   pool.on('error', () => console.error('Потеряно соединение с PostgreSQL'));
   return { pool, db: drizzle(pool, { schema }) };
 }

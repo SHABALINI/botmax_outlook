@@ -1,113 +1,441 @@
 import './mail.css';
-import type { MailAccount, MailDetail, MailError, MailMetadata, MailPage } from '../shared/types/mail.js';
+import type { MailDetail, MailMetadata, MailPage } from '../shared/types/mail.js';
+import { accountControls, message, request, RequestError, type Settings } from './account.js';
+import { classify, dayStart, parseSender, preferences, select, type Filter, type Group, type Period, type Preferences } from './inbox.js';
+import { badge, chooseProfile, renderRules } from './profiles.js';
+import { byId, choices, confirmAction, copy, el, icon, modal, navigation, openOutside, showDialog, toast } from './ui.js';
 
-const byId = (id: string) => document.getElementById(id)!;
+const mode = document.body.dataset.mode;
+const demo = mode === 'demo';
+const search = byId<HTMLInputElement>('search');
+const defaults = (): Filter => ({ query: '', group: 'all', unread: false, oldest: false, period: 'all' });
 const list = byId('list');
 const status = byId('status');
-const more = byId('more');
-const retry = byId('retry');
+const error = byId('error');
+const star = byId('reader-star');
+type Tab = 'home' | 'stars' | 'settings';
+let tab: Tab = 'home';
+let filter = defaults();
+let account: Settings | undefined;
+let prefs: Preferences;
+let key = '';
+let rows: MailMetadata[] = [];
+let saved: MailMetadata[] = [];
+let cursor: string | undefined;
+let reading: MailMetadata | undefined;
+let detailRequest: AbortController | undefined;
+let busy = false;
+const profile = () => prefs.profiles.find(p => p.id === prefs.active)!;
+const alerts = () => demo ? prefs.demoAlerts : !!account?.enabled;
+const syncBack = navigation(back, () => !!reading || tab !== 'home');
+
+function persist() {
+  if (!key) return;
+  try { localStorage.setItem(key, JSON.stringify(prefs)); }
+  catch { toast('Изменения доступны только до закрытия страницы.'); }
+}
+
+function logout(notice: string, clear = false) {
+  detailRequest?.abort();
+  modal.close();
+  if (clear && key) {
+    try { localStorage.removeItem(key); } catch { /* Хранилище недоступно. */ }
+  }
+  for (const id of ['tabs', 'account-tools', 'inbox', 'settings', 'reader', 'error']) byId(id).hidden = true;
+  for (const id of ['body', 'subject', 'sender', 'address', 'email', 'max-state', 'list', 'rules', 'categories',
+    'choices', 'head-avatar', 'settings-avatar', 'sender-avatar', 'profile-name', 'head-profile']) byId(id).replaceChildren();
+  rows = saved = [];
+  account = reading = undefined;
+  tab = 'home';
+  search.value = '';
+  byId('guest').hidden = false;
+  byId('guest-notice').textContent = notice;
+  byId('login').hidden = mode !== 'gmail';
+  byId('login').onclick = () => openOutside('/auth/google');
+  syncBack();
+}
+
+async function settings() {
+  const result = await request<Settings>('/api/max');
+  if (account && (account.email !== result.email || account.preferencesKey !== result.preferencesKey)) {
+    throw new RequestError(401, 'Аккаунт изменился. Обновите страницу.');
+  }
+  account = result;
+  if (prefs) renderAccount();
+}
+
+function renderAccount() {
+  const current = profile();
+  for (const id of ['head-avatar', 'settings-avatar']) {
+    byId(id).replaceChildren(icon(current.id === 'study' ? 'education' : current.id));
+  }
+  byId('head-profile').textContent = byId('profile-name').textContent = current.name;
+  byId('email').textContent = account?.email ?? 'Демо · Тестовые письма';
+  byId('bell').classList.toggle('enabled', alerts());
+  byId('alert-state').textContent = demo ? (alerts() ? 'Включены · Демо' : 'На паузе · Демо') :
+    account?.needsLogin ? 'Требуется вход в Gmail' : !account?.linkId ? 'Подключить по коду' :
+      alerts() ? 'Включены' : 'На паузе';
+  byId('disconnect').hidden = demo;
+  byId('connect').hidden = !demo;
+  if (account && !account.preferencesKey) {
+    byId('local-hint').textContent = 'В текущей версии сервера настройки и избранное действуют до перезагрузки страницы. Запустите обновлённый Express для сохранения.';
+  }
+}
+
+accountControls({ account: () => account, reload: settings, alerts, logout,
+  toggleDemo() { prefs.demoAlerts = !prefs.demoAlerts; persist(); renderAccount(); } });
+byId('connect').onclick = event => { event.preventDefault(); openOutside('/mail'); };
+if (demo) byId('about-demo').onclick = () => confirmAction('Деморежим',
+  'Здесь только тестовые письма. Можно настроить категории и добавить письма в избранное. Чтобы перейти к своей почте, откройте Gmail в браузере на компьютере с сервером.',
+  'Перейти к почте', () => openOutside('/mail'));
+
+async function run(label: string, task: () => Promise<void>) {
+  if (busy) return;
+  busy = true;
+  status.textContent = label;
+  error.hidden = true;
+  for (const id of ['more', 'reload']) (byId<HTMLButtonElement>(id)).disabled = true;
+  try { await task(); }
+  catch (e) {
+    if (e instanceof RequestError && e.code === 401) return logout(e.message);
+    error.hidden = false;
+    error.querySelector('p')!.textContent = message(e);
+    byId('retry').onclick = () => run(label, task);
+  } finally {
+    busy = false;
+    status.textContent = '';
+    for (const id of ['more', 'reload']) (byId<HTMLButtonElement>(id)).disabled = false;
+  }
+}
+
+async function load(more = false) {
+  if (demo) {
+    const { sampleInbox } = await import('./sample.js');
+    rows = sampleInbox();
+  } else {
+    const query = more && cursor ? '?' + new URLSearchParams({ pageToken: cursor }) : '';
+    const page = await request<MailPage>('/api/messages' + query);
+    const combined = more ? [...rows, ...page.messages] : page.messages;
+    rows = [...new Map(combined.map(m => [m.externalId, m])).values()];
+    cursor = page.nextPageToken;
+  }
+  renderList();
+}
+
+async function loadSaved() {
+  const known = new Set([...rows, ...saved].map(m => m.externalId));
+  const missing = prefs.stars.filter(id => !known.has(id));
+  for (let i = 0; i < missing.length; i += 300) {
+    const page = await request<MailPage>('/api/messages/saved', account!.csrf, { ids: missing.slice(i, i + 300) });
+    saved.push(...page.messages);
+  }
+  renderList();
+}
+
+function setStar(button: HTMLElement, id: string) {
+  const on = prefs.stars.includes(id);
+  button.setAttribute('aria-pressed', String(on));
+  button.title = on ? 'Убрать из избранного' : 'В избранное';
+  button.setAttribute('aria-label', button.title);
+  button.onclick = () => {
+    if (on) prefs.stars = prefs.stars.filter(starred => starred !== id);
+    else prefs.stars.push(id);
+    persist();
+    if (reading) setStar(star, id);
+    else if (tab === 'stars') renderList();
+    else setStar(button, id);
+  };
+}
+
+const clock = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' });
+const dateFormat = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' });
+const fullDate = new Intl.DateTimeFormat('ru', { dateStyle: 'long', timeStyle: 'short' });
+function dateLabel(date: Date) {
+  const yesterday = new Date(dayStart('today'));
+  yesterday.setDate(yesterday.getDate() - 1);
+  return date.valueOf() >= dayStart('today') ? clock.format(date) :
+    date >= yesterday ? 'Вчера' : dateFormat.format(date).replace('.', '');
+}
+
+function row(mail: MailMetadata, category: Group) {
+  const { name, initials } = parseSender(mail.sender);
+  const node = el('div', 'message' + (mail.unread ? ' unread' : ''));
+  const button = el('button', 'open-message');
+  button.dataset.id = mail.externalId;
+  const when = new Date(mail.receivedAt);
+  const time = el('time', '', dateLabel(when));
+  time.dateTime = mail.receivedAt;
+  time.title = fullDate.format(when);
+  const avatar = el('span', 'avatar ' + category.color, initials);
+  avatar.setAttribute('aria-hidden', 'true');
+  const info = copy(name, mail.subject);
+  if (mail.unread) info.prepend(el('span', 'sr-only', 'Непрочитанное'));
+  button.append(avatar, info, el('span', 'pill ' + category.color, category.name), time);
+  button.onclick = () => openReader(mail);
+  const favorite = el('button', 'star icon-btn');
+  favorite.append(icon('star'));
+  setStar(favorite, mail.externalId);
+  node.append(button, favorite);
+  return node;
+}
+
+function categories(counts: Map<string, number>) {
+  const all = { id: 'all', name: 'Все письма', color: 'gray' };
+  const groups = [all, ...profile().groups];
+  const grid = byId('categories');
+  grid.classList.toggle('extended', groups.length > 6);
+  grid.replaceChildren(...groups.map(group => {
+    const button = el('button', 'category ' + group.color);
+    button.setAttribute('aria-pressed', String(group.id === filter.group));
+    const title = el('span', '', group.name);
+    title.title = group.name;
+    button.append(icon(group.id === 'all' ? 'inbox' : group.id === 'meetings' ? 'events' : group.id),
+      el('b', '', String(counts.get(group.id) ?? 0)), title);
+    button.onclick = () => {
+      filter.group = filter.group === group.id ? 'all' : group.id;
+      renderList();
+      byId('categories').querySelectorAll('button')[groups.indexOf(group)]?.focus({ preventScroll: true });
+    };
+    return button;
+  }));
+}
+
+function renderList() {
+  const favorites = tab === 'stars';
+  const itemsById = new Map([...saved, ...rows].map(m => [m.externalId, m]));
+  const source = favorites ? prefs.stars.flatMap(id => itemsById.get(id) ?? []) : rows;
+  const { items, counts } = select(source, profile(), filter);
+  categories(counts);
+  byId('category-section').hidden = favorites;
+  byId('list-title').textContent = favorites ? 'Избранное' : filter.query.trim() ? 'Результаты поиска' :
+    profile().groups.find(g => g.id === filter.group)?.name ?? 'Входящие';
+  byId('sort').querySelector('span')!.textContent = filter.oldest ? 'Сначала старые' : 'Сначала новые';
+  byId('sort').classList.toggle('oldest', filter.oldest);
+  byId('clear').hidden = !filter.query;
+  byId('reload').hidden = demo || favorites;
+  byId('partial').hidden = byId('more').hidden = !cursor || favorites;
+  const active = byId('active-filters');
+  active.replaceChildren();
+  function chip(text: string, reset: () => void) {
+    const button = el('button', '', text);
+    button.append(icon('close'));
+    button.onclick = () => { reset(); renderList(); };
+    active.append(button);
+  }
+  if (filter.unread) chip('Непрочитанные', () => filter.unread = false);
+  if (filter.period !== 'all') chip(({ today: 'Сегодня', week: 'За 7 дней', month: 'За 30 дней' })[filter.period],
+    () => filter.period = 'all');
+  const empty = byId('empty');
+  empty.hidden = !!items.length;
+  list.hidden = !items.length;
+  list.replaceChildren(...items.map(item => row(item.mail, item.category)));
+  if (!items.length) {
+    const filtered = filter.query || filter.unread || filter.period !== 'all' || filter.group !== 'all';
+    const noStars = favorites && !source.length;
+    empty.querySelector('h2')!.textContent = noStars ? 'Нет избранных писем' :
+      filtered ? 'Писем не найдено' : 'Входящих пока нет';
+    empty.querySelector('p')!.textContent = noStars ? 'Нажмите звёздочку возле нужного письма.' :
+      filtered ? 'Измените условия поиска или выберите другую категорию.' : 'Новые письма появятся здесь.';
+    byId('reset').hidden = !filtered || noStars;
+  }
+}
+
+function reset() {
+  search.value = '';
+  filter = defaults();
+  renderList();
+}
+
+function render() {
+  byId('tabs').hidden = byId('account-tools').hidden = false;
+  byId('settings').hidden = tab !== 'settings' || !!reading;
+  byId('inbox').hidden = !!reading || tab === 'settings';
+  byId('reader').hidden = !reading;
+  for (const button of document.querySelectorAll<HTMLElement>('[data-tab]')) {
+    if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  renderAccount();
+  if (tab === 'settings') renderRules(profile(), () => { persist(); render(); });
+  else if (reading) renderCategory(reading);
+  else renderList();
+  syncBack();
+}
+
+function renderCategory(mail: MailMetadata) {
+  const group = classify(profile(), mail);
+  const button = byId('change');
+  button.className = 'pill ' + group.color;
+  button.querySelector('span')!.textContent = group.name;
+  byId('sender-avatar').className = 'avatar ' + group.color;
+  button.onclick = () => {
+    showDialog('Категория письма');
+    const current = profile();
+    const override = current.overrides[mail.externalId];
+    for (const item of [undefined, ...current.groups]) {
+      const option = el('button', 'setting choice');
+      if (item) option.append(badge(item.id, item.color));
+      option.append(el('strong', '', item?.name ?? 'Определять автоматически'));
+      if (item?.id === override) option.append(icon('check'));
+      option.onclick = () => {
+        if (item) current.overrides[mail.externalId] = item.id;
+        else delete current.overrides[mail.externalId];
+        persist();
+        modal.close();
+        renderCategory(mail);
+        toast('Категория обновлена');
+      };
+      choices.append(option);
+    }
+  };
+}
+
+async function loadDetail(mail: MailMetadata) {
+  detailRequest?.abort();
+  detailRequest = new AbortController();
+  const { signal } = detailRequest;
+  const body = byId('body');
+  body.textContent = 'Открываем письмо…';
+  error.hidden = true;
+  try {
+    const detail = await request<MailDetail>('/api/messages/' + encodeURIComponent(mail.externalId),
+      undefined, undefined, signal);
+    if (!signal.aborted) body.textContent = detail.text || 'В письме нет текста.';
+  } catch (e) {
+    if (signal.aborted) return;
+    if (e instanceof RequestError && e.code === 401) return logout(e.message);
+    body.textContent = '';
+    error.hidden = false;
+    error.querySelector('p')!.textContent = message(e);
+    byId('retry').onclick = () => loadDetail(mail);
+  }
+}
+
+let priorScroll = 0;
+function openReader(mail: MailMetadata) {
+  if (busy) return;
+  priorScroll = window.scrollY;
+  reading = mail;
+  history.pushState({ reader: true }, '');
+  const sender = parseSender(mail.sender);
+  byId('subject').textContent = mail.subject;
+  byId('sender').textContent = sender.name;
+  byId('sender-avatar').textContent = sender.initials;
+  byId('address').textContent = sender.address;
+  byId('date').textContent = fullDate.format(new Date(mail.receivedAt));
+  setStar(star, mail.externalId);
+  const body = byId('body');
+  body.textContent = '';
+  render();
+  window.scrollTo(0, 0);
+  byId('subject').focus({ preventScroll: true });
+  if (demo) {
+    body.textContent = (mail as MailDetail).text;
+    mail.unread = false;
+  } else void loadDetail(mail);
+}
+
+function go(next: Tab) {
+  if (reading) history.replaceState(null, '');
+  detailRequest?.abort();
+  reading = undefined;
+  byId('body').textContent = '';
+  error.hidden = true;
+  if (next !== tab) {
+    filter = defaults();
+    search.value = '';
+  }
+  tab = next;
+  render();
+  window.scrollTo(0, 0);
+  if (account?.preferencesKey && tab === 'stars') void run('Проверяем избранное…', loadSaved);
+}
+
+function back() {
+  if (reading) history.back();
+  else if (tab !== 'home') go('home');
+}
+history.scrollRestoration = 'manual';
+window.addEventListener('popstate', () => {
+  if (!reading) return;
+  detailRequest?.abort();
+  const externalId = reading.externalId;
+  reading = undefined;
+  modal.close();
+  error.hidden = true;
+  byId('body').textContent = '';
+  render();
+  window.scrollTo(0, priorScroll);
+  const target = [...list.querySelectorAll<HTMLButtonElement>('button.open-message')]
+    .find(node => node.dataset.id === externalId);
+  target?.focus({ preventScroll: true });
+});
+byId('back').onclick = back;
+for (const button of document.querySelectorAll<HTMLElement>('[data-tab]')) {
+  button.onclick = () => go(button.dataset.tab as Tab);
+}
+byId('manage').onclick = () => {
+  go('settings');
+  byId('manage-title').scrollIntoView({ block: 'nearest' });
+};
+byId('choose-profile').onclick = byId('profile').onclick = () => chooseProfile(prefs, () => {
+  filter.group = 'all';
+  persist();
+  render();
+}, account?.email);
+search.oninput = () => { filter.query = search.value; renderList(); };
+byId('clear').onclick = () => { search.value = filter.query = ''; renderList(); search.focus(); };
+byId('reset').onclick = reset;
+byId('sort').onclick = () => { filter.oldest = !filter.oldest; renderList(); };
+byId('filters').onclick = () => {
+  showDialog('Фильтры', 'filter-form');
+  const form = byId<HTMLFormElement>('filter-form');
+  const period = form.querySelector('select')!;
+  const unread = form.querySelector('input')!;
+  period.value = filter.period;
+  unread.checked = filter.unread;
+  unread.closest('label')!.hidden = !demo && (tab === 'stars' || !rows.some(row => row.unread !== undefined));
+  form.onsubmit = event => {
+    event.preventDefault();
+    filter.period = period.value as Period;
+    filter.unread = unread.checked;
+    modal.close();
+    renderList();
+  };
+};
+byId('reload').onclick = () => run('Обновляем…', async () => { await settings(); await load(); toast('Почта обновлена'); });
+byId('more').onclick = () => run('Загружаем письма…', () => load(true));
+window.addEventListener('keydown', event => {
+  if (modal.open || event.defaultPrevented) return;
+  if (event.key === 'Escape' && event.target !== search) back();
+  if (event.key === '/' && !byId('inbox').hidden && event.target !== search) {
+    event.preventDefault();
+    search.focus();
+  }
+});
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+
 const errors: Record<string, string> = {
   state: 'Ссылка для входа устарела или уже использована. Начните заново.',
   denied: 'Вы отменили подключение Gmail.',
-  oauth: 'Не удалось подтвердить доступ. Проверьте разрешение на чтение Gmail и повторите вход.',
+  oauth: 'Не удалось подтвердить доступ. Разрешите чтение Gmail и повторите вход.',
   refresh: 'Google не предоставил постоянный доступ. Повторите вход с подтверждением разрешений.',
 };
-const error = new URLSearchParams(location.search).get('error');
-history.replaceState(null, '', '/mail');
-
-function guest(message: string) {
-  byId('inbox').hidden = true;
-  byId('guest').hidden = false;
-  byId('email').textContent = '';
-  list.replaceChildren();
-  status.textContent = message;
-}
-
-class RequestError extends Error {
-  constructor(readonly code: number, message: string) { super(message); }
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
-  if (!response.ok) throw new RequestError(response.status, ((await response.json()) as MailError).error);
-  return response.json();
-}
-
-async function run(label: string, action: () => Promise<void>) {
-  retry.hidden = true;
-  status.textContent = label;
-  document.querySelectorAll('button').forEach(b => b.disabled = true);
-  try {
-    await action();
-    if (status.textContent === label) status.textContent = '';
-  } catch (e) {
-    if (e instanceof RequestError && e.code === 401) return guest(e.message);
-    status.textContent = e instanceof RequestError ? e.message : 'Нет ответа. Проверьте соединение.';
-    retry.hidden = false;
-    retry.onclick = () => run(label, action);
-  } finally {
-    document.querySelectorAll('button').forEach(b => b.disabled = false);
+const reason = new URLSearchParams(location.search).get('error');
+if (reason && !demo) history.replaceState(null, '', '/mail');
+void run('Загружаем почту…', async () => {
+  if (mode === 'unconfigured') return logout('На этом сервере Gmail не настроен.');
+  if (!demo) {
+    try { await settings(); }
+    catch (e) {
+      if (e instanceof RequestError && e.code === 401) return logout(
+        reason && Object.hasOwn(errors, reason) ? errors[reason]! : '');
+      throw e;
+    }
   }
-}
-
-function row(mail: MailMetadata) {
-  const article = document.createElement('article');
-  const button = document.createElement('button');
-  const sender = document.createElement('strong');
-  const subject = document.createElement('span');
-  const time = document.createElement('time');
-  const body = document.createElement('p');
-  sender.textContent = mail.sender;
-  subject.textContent = mail.subject;
-  time.dateTime = mail.receivedAt;
-  time.textContent = new Date(mail.receivedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
-  button.append(sender, subject, time);
-  body.hidden = true;
-  button.setAttribute('aria-expanded', 'false');
-  button.onclick = () => run('Открываем письмо…', async () => {
-    if (body.hidden) {
-      const detail = await request<MailDetail>('/api/messages/' + encodeURIComponent(mail.externalId));
-      body.textContent = detail.text;
-    } else body.textContent = '';
-    body.hidden = !body.hidden;
-    button.setAttribute('aria-expanded', String(!body.hidden));
-  });
-  article.append(button, body);
-  return article;
-}
-
-async function load(pageToken?: string) {
-  const query = pageToken ? '?' + new URLSearchParams({ pageToken }) : '';
-  const page = await request<MailPage>('/api/messages' + query);
-  if (!pageToken) list.replaceChildren();
-  list.append(...page.messages.map(row));
-  if (!list.children.length) status.textContent = 'Во входящих пока нет писем.';
-  more.hidden = !page.nextPageToken;
-  more.onclick = () => run('Загружаем письма…', () => load(page.nextPageToken));
-}
-
-byId('reload').onclick = () => run('Обновляем…', () => load());
-byId('disconnect').onclick = () => {
-  if (!confirm('Удалить локальные данные почты и отозвать доступ проекта в Google?')) return;
-  void run('Отключаем почту…', async () => {
-    const result = await request<{ revoked: boolean }>('/auth/google/disconnect',
-      { method: 'POST', headers: { 'X-Mail-Action': 'disconnect' } });
-    guest(result.revoked ? 'Почта отключена.' : 'Локальные данные удалены. Проверьте доступ приложения в аккаунте Google.');
-  });
-};
-
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-void run('Проверяем подключение…', async () => {
-  let account;
-  try {
-    account = await request<MailAccount>('/api/account');
-  } catch (e) {
-    if (e instanceof RequestError && e.code === 401) return guest(error && Object.hasOwn(errors, error) ? errors[error]! : '');
-    throw e;
-  }
-  byId('email').textContent = account.email;
-  byId('inbox').hidden = false;
-  status.textContent = 'Загружаем письма…';
+  const suffix = demo ? 'demo' : account?.preferencesKey;
+  key = suffix ? 'assistant.v1.' + suffix : '';
+  prefs = preferences(key, demo);
   await load();
-  if (list.children.length) status.textContent = '';
+  render();
 });

@@ -1,39 +1,171 @@
+<% const pageMode = typeof mode === "undefined" ? "gmail" : mode; %>
 <!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Входящие · Почта ВятГУ</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Ассистент · Почта ВятГУ<%= pageMode === 'demo' ? ' · Демо' : '' %></title>
   <link rel="stylesheet" href="/assets/mail.css">
+  <link rel="icon" type="image/svg+xml" href="/assets/mark.svg">
   <script type="module" src="/assets/mail.js"></script>
 </head>
-<body>
-  <main>
-    <header>
-      <svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-        <rect width="40" height="40" rx="13" fill="#3855df"/>
-        <rect x="9" y="12" width="22" height="16" rx="3" stroke="white" stroke-width="2"/>
-        <path d="m10 14 10 8 10-8" stroke="white" stroke-width="2" stroke-linejoin="round"/>
-      </svg>
-      Почта ВятГУ <small>Локальный доступ</small>
-    </header>
-    <section id="guest" hidden>
-      <h1>Подключите почту</h1>
-      <p>Google подтвердит ваш адрес и предоставит доступ к чтению Gmail. Приложение покажет входящие, сохранив статус прочтения. Отправлять письма оно не сможет.</p>
-      <a href="/auth/google">Подключить Gmail</a>
-      <p>Используйте обычный браузер на этом компьютере.</p>
-    </section>
-    <section id="inbox" hidden>
-      <div class="toolbar">
-        <div><h1>Входящие</h1><span id="email"></span></div>
-        <button id="reload">Обновить</button>
-        <button id="disconnect">Отключить почту</button>
+<body data-mode="<%= pageMode %>">
+  <header class="masthead">
+    <div class="wrap head-inner">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        Ассистент
+        <% if (pageMode === 'demo') { %><button id="about-demo" class="demo-badge" aria-label="О демо и подключении Gmail">Демо</button><% } %>
       </div>
-      <div id="list"></div>
-      <button id="more" hidden>Следующая страница ↓</button>
+      <nav id="tabs" aria-label="Разделы" hidden>
+        <button data-tab="home"><i data-icon="home"></i>Главная</button>
+        <button data-tab="stars"><i data-icon="star"></i>Избранное</button>
+        <button data-tab="settings"><i data-icon="settings"></i>Настройки</button>
+      </nav>
+      <div id="account-tools" hidden>
+        <button class="icon-btn" id="bell" aria-label="Уведомления в MAX" title="Уведомления в MAX"><i data-icon="bell"></i></button>
+        <button class="profile-select" id="choose-profile" aria-label="Выбрать профиль">
+          <span id="head-avatar" class="avatar"></span><span id="head-profile"></span><i data-icon="down"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <noscript>Для работы с почтой включите JavaScript.</noscript>
+    <p id="status" role="status">Загружаем почту…</p>
+    <section id="guest" class="panel compact" hidden>
+      <div class="hero-art"><i data-icon="inbox"></i></div>
+      <h1>Подключите почту</h1>
+      <p>Соберите учебные письма по категориям и получайте уведомления в MAX.</p>
+      <p id="guest-notice" role="status"></p>
+      <button class="primary" id="login"><i data-icon="google"></i>Подключить Gmail</button>
+      <a href="/">Попробовать на тестовых письмах</a>
+      <p class="hint">Только чтение. Ассистент не меняет письма и не отмечает их прочитанными в Gmail.</p>
     </section>
-    <p role="status" id="status">Проверяем подключение…</p>
-    <button id="retry" hidden>Повторить</button>
+    <div id="inbox" hidden>
+      <div class="search-bar panel" role="search">
+        <i data-icon="search"></i>
+        <input type="search" id="search" aria-label="Поиск по почте" placeholder="Поиск по почте" autocomplete="off" maxlength="200">
+        <button class="icon-btn" id="clear" aria-label="Очистить поиск" hidden><i data-icon="close"></i></button>
+        <button class="icon-btn" id="filters" title="Фильтры" aria-label="Фильтры"><i data-icon="filters"></i></button>
+      </div>
+      <div id="active-filters"></div>
+      <section id="category-section" aria-labelledby="categories-title">
+        <div class="section-top">
+          <h2 id="categories-title">Категории</h2>
+          <button id="manage" class="text-btn"><i data-icon="edit"></i>Настроить</button>
+        </div>
+        <div id="categories"></div>
+      </section>
+      <section aria-labelledby="list-title">
+        <div class="section-top">
+          <h1 id="list-title">Входящие</h1>
+          <div class="list-tools">
+            <button id="sort" class="text-btn" aria-label="Порядок писем"><i data-icon="sort"></i><span>Сначала новые</span></button>
+            <button id="reload" class="icon-btn" title="Обновить почту" aria-label="Обновить почту"><i data-icon="refresh"></i></button>
+          </div>
+        </div>
+        <p class="hint" id="partial" hidden>Поиск и счётчики учитывают загруженные письма.</p>
+        <div id="list" class="panel"></div>
+        <div id="empty" class="panel compact" hidden>
+          <i data-icon="inbox"></i>
+          <h2></h2><p></p>
+          <button class="soft" id="reset">Сбросить фильтры</button>
+        </div>
+        <button class="soft" id="more" hidden>Загрузить ещё<i data-icon="down"></i></button>
+      </section>
+    </div>
+    <div id="settings" class="narrow" hidden>
+      <h1>Настройки</h1>
+      <section class="panel">
+        <button id="profile" class="setting">
+          <span class="avatar" id="settings-avatar"></span>
+          <span class="copy"><strong id="profile-name"></strong><span id="email"></span></span><i data-icon="down"></i>
+        </button>
+        <button class="setting" id="alerts">
+          <i data-icon="bell"></i><span class="copy"><strong>Уведомления в MAX</strong><span id="alert-state"></span></span><i data-icon="right"></i>
+        </button>
+        <a class="setting" id="connect" href="/mail" hidden><i data-icon="mail"></i>Подключить Gmail<i data-icon="right"></i></a>
+        <button id="disconnect" class="setting danger-text" hidden><i data-icon="unlink"></i>Отключить почту</button>
+      </section>
+      <div class="section-top" id="manage-title">
+        <h2>Категории</h2>
+        <button class="text-btn" id="add" aria-label="Добавить категорию"><i data-icon="plus"></i>Добавить</button>
+      </div>
+      <section class="panel" id="rules"></section>
+      <p class="hint" id="local-hint">Профили, правила и избранное сохраняются в этом браузере. Метки Gmail не меняются.</p>
+    </div>
+    <div id="reader" class="narrow" hidden>
+      <div class="reader-top">
+        <button id="back" class="text-btn"><i data-icon="back"></i>Назад</button>
+        <button id="reader-star" class="icon-btn star"><i data-icon="star"></i></button>
+      </div>
+      <article class="panel">
+        <button id="change" title="Изменить категорию"><span></span><i data-icon="down"></i></button>
+        <h1 id="subject" tabindex="-1" dir="auto"></h1>
+        <div class="from">
+          <span class="avatar" id="sender-avatar"></span>
+          <span class="copy"><strong id="sender" dir="auto"></strong><span id="address"></span></span>
+          <time id="date"></time>
+        </div>
+        <div id="body" dir="auto"></div>
+      </article>
+    </div>
+    <div id="error" role="alert" hidden><p></p><button class="soft" id="retry">Повторить</button></div>
   </main>
+
+  <dialog aria-labelledby="modal-title" id="modal">
+    <div class="dialog-title">
+      <h2 id="modal-title"></h2>
+      <button class="icon-btn" id="close" aria-label="Закрыть"><i data-icon="close"></i></button>
+    </div>
+    <div id="choices"></div>
+    <form id="editor" hidden>
+      <label>Название<input name="category" required maxlength="30" autocomplete="off" placeholder="Например, Практика"></label>
+      <label>Описание<textarea name="description" maxlength="180" rows="2" placeholder="Какие письма здесь собирать"></textarea></label>
+      <label>Ключевые слова<textarea name="words" maxlength="500" rows="2" placeholder="практика, стажировка, отчёт"></textarea></label>
+      <p class="hint">Через запятую. Сначала проверяем отправителя, затем тему.</p>
+      <fieldset><legend>Цвет</legend><div id="palette"></div></fieldset>
+      <button class="primary" type="submit">Сохранить</button>
+      <button class="danger-text" type="button" id="delete">Удалить категорию</button>
+    </form>
+    <form id="filter-form" hidden>
+      <label>Дата получения
+        <select name="period">
+          <option value="all">За всё время</option>
+          <option value="today">Сегодня</option>
+          <option value="week">За 7 дней</option>
+          <option value="month">За 30 дней</option>
+        </select>
+      </label>
+      <label class="setting">Только непрочитанные<input name="unread" type="checkbox" class="switch"></label>
+      <button class="primary">Применить</button>
+    </form>
+    <section id="max" hidden>
+      <p id="max-state"></p>
+      <form id="max-entry" hidden>
+        <p>Отправьте <strong>/connect</strong> в личном чате с ботом. Введите код, который запросили сами. Он действует 5 минут.</p>
+        <label>Код из MAX<input id="max-code" required minlength="12" maxlength="12" pattern="[a-fA-F0-9]{12}" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+        <button class="primary">Проверить код</button>
+      </form>
+      <div id="max-confirm" hidden>
+        <p>Сверьте ID с сообщением бота. Получатель увидит отправителя, тему и время каждого нового письма, даже когда приложение закрыто.</p>
+        <button class="primary" id="max-accept">Подтвердить и включить</button>
+        <button class="soft" id="max-cancel">Отмена</button>
+      </div>
+      <div id="max-actions" hidden>
+        <button class="setting" id="max-toggle" role="switch">Уведомления<span class="switch"></span></button>
+        <button class="danger-text" id="max-unlink">Отвязать MAX</button>
+      </div>
+    </section>
+    <div id="confirm" hidden>
+      <p></p>
+      <button id="approve"></button>
+      <button id="cancel" class="soft">Отмена</button>
+    </div>
+    <p id="modal-error" role="alert" hidden></p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
 </body>
 </html>

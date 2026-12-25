@@ -6,6 +6,7 @@ export interface MailMetadata {
   sender: string;
   subject: string;
   receivedAt: string;
+  unread?: boolean;
 }
 
 export type MailAccount = { email: string };

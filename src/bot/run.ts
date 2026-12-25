@@ -1,6 +1,11 @@
+import { maxSender } from '../services/notifications.js';
+import { startWorker } from '../services/worker.js';
 import { Bot, MaxError } from '@maxhub/max-bot-api-client-ts';
 import { z } from 'zod';
-import { registerDemo } from './max.js';
+import { configSchema } from '../auth/oauth.js';
+import { connectDatabase } from '../database/client.js';
+import { linkStore } from '../database/links.js';
+import { registerDemo, registerLinks } from './max.js';
 
 async function run() {
   const token = process.env.MAX_BOT_TOKEN?.trim();
@@ -9,7 +14,13 @@ async function run() {
   let connected = false;
   const bot = new Bot(token, { clientOptions: {
     fetch: async (input, init) => {
-      const response = await fetch(input, init);
+      const polling = new URL(String(input)).pathname === '/updates';
+      const response = await fetch(input, { ...init, signal: AbortSignal.any([
+        ...init?.signal ? [init.signal] : [], AbortSignal.timeout(polling ? 90_000 : 8_000),
+      ]) }).catch(error => {
+        if (polling && error?.name === 'TimeoutError') throw new TypeError('Тайм-аут MAX');
+        throw error;
+      });
       if (new URL(response.url).pathname === '/updates' && response.ok && !connected) {
         connected = true;
         console.log('MAX: первый успешный ответ Long Polling');
@@ -27,14 +38,38 @@ async function run() {
     return;
   }
   registerDemo(bot, url.success ? url.data : undefined);
-  for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, () => bot.stopPolling());
+  const config = configSchema.safeParse(process.env);
+  const database = config.success ? connectDatabase(config.data.DATABASE_URL) : undefined;
+  const shutdown = new AbortController();
+  const stop = () => {
+    shutdown.abort();
+    bot.stopPolling();
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
+  let lock;
+  let drain: (() => Promise<void>) | undefined;
+  try {
+    if (database && config.success) {
+      lock = await database.pool.connect();
+      lock.on('error', stop);
+      const result = await lock.query('SELECT pg_try_advisory_lock(41200) AS acquired');
+      if (!result.rows[0].acquired) throw new Error('Polling already started');
+      registerLinks(bot, linkStore(database.db, config.data.SESSION_SECRET));
+      drain = startWorker(database.db, config.data, shutdown.signal, maxSender(bot));
+    } else console.warn('MAX: доступно только демо. Проверьте настройки Gmail и PostgreSQL.');
+    if (shutdown.signal.aborted) return;
+    console.log('MAX: запуск Long Polling, /start и /demo');
+    await bot.startPolling({ allowedUpdates: ['bot_started', 'message_created'], retry: false });
+    if (!shutdown.signal.aborted) throw new Error('Polling stopped');
+  } finally {
+    stop();
+    await drain?.();
+    lock?.release(true);
+    await database?.pool.end();
   }
-  console.log('MAX: запуск Long Polling, /start и /demo', bot.botInfo.username);
-  await bot.startPolling({ allowedUpdates: ['bot_started', 'message_created'] });
 }
 
 run().catch(error => {
-  console.error('MAX: проверьте токен, сертификат и соединение.', error instanceof MaxError ? error.status : '');
+  console.error('MAX: проверьте единственность бота, PostgreSQL, токен, сертификат и соединение.', error instanceof MaxError ? error.status : '');
   process.exitCode = 1;
 });

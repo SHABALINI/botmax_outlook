@@ -17,9 +17,12 @@ export const configSchema = z.object({
 type Config = z.infer<typeof configSchema>;
 
 export function googleAccess(config: Config) {
-  const client = () => new auth.OAuth2(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, config.GOOGLE_REDIRECT_URI);
+  const client = () => new auth.OAuth2({
+    clientId: config.GOOGLE_CLIENT_ID, clientSecret: config.GOOGLE_CLIENT_SECRET, redirectUri: config.GOOGLE_REDIRECT_URI,
+    transporterOptions: { timeout: 15_000 },
+  });
   const provider = (oauth: ReturnType<typeof client>) =>
-    new GmailProvider(gmail({ version: 'v1', auth: oauth, timeout: 15000 }));
+    new GmailProvider(gmail({ version: 'v1', auth: oauth, timeout: 15000, retry: false }));
   return {
     url(state: string, verifier: string) {
       const url = new URL(client().generateAuthUrl({
