@@ -14,34 +14,36 @@
     "build": "npm run build:frontend && npm run build:backend",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "start": "node --env-file-if-exists=.env dist/src/server.js",
-    "test": "npm run build:frontend && tsx --test tests/*.test.ts",
+    "test": "npm run build:frontend && node --import tsx --test --test-concurrency=1 \"tests/*.test.ts\"",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env --import tsx src/database/migrate.ts",
-    "db:local:start": "/usr/lib/postgresql/16/bin/pg_ctl -D data/postgres -l data/postgres.log -w start",
-    "db:local:stop": "/usr/lib/postgresql/16/bin/pg_ctl -D data/postgres -m fast -w stop",
-    "db:local:status": "/usr/lib/postgresql/16/bin/pg_ctl -D data/postgres status",
+    "db:local:start": "node scripts/postgres.mjs start",
+    "db:local:stop": "node scripts/postgres.mjs stop",
+    "db:local:status": "node scripts/postgres.mjs status",
     "demo": "node --import tsx src/public-demo.ts",
-    "tunnel": "mkdir -p data && ssh -F /dev/null -T -o BatchMode=yes -o PubkeyAuthentication=no -o IdentityAgent=none -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=./data/demo_known_hosts -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:3001 nokey@localhost.run",
-    "bot": "NODE_EXTRA_CA_CERTS=data/max-root.crt node --env-file=.env --import tsx src/bot/run.ts"
+    "tunnel": "node scripts/launch.mjs tunnel",
+    "bot": "node scripts/launch.mjs bot",
+    "test:backend": "node --import tsx --test --test-concurrency=1 tests/classification.test.ts tests/mail.test.ts tests/sync.test.ts",
+    "db:migrate:test": "node --import tsx src/database/migrate.ts --test-db"
   },
   "dependencies": {
-    "@maxhub/max-bot-api-client-ts": "^1.1.0",
-    "drizzle-orm": "^0.45.4",
-    "ejs": "^7.0.2",
-    "express": "^5.3.0",
-    "googleapis": "^191.0.0",
-    "pg": "^8.23.1",
-    "zod": "^4.6.7"
+    "@maxhub/max-bot-api-client-ts": "1.1.0",
+    "drizzle-orm": "0.45.4",
+    "ejs": "7.0.2",
+    "express": "5.3.0",
+    "googleapis": "191.0.0",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/ejs": "^3.1.5",
-    "@types/express": "^5.0.6",
-    "@types/node": "^24.19.5",
-    "@types/pg": "^8.23.1",
-    "drizzle-kit": "^0.31.11",
+    "@types/ejs": "3.1.5",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
     "node": "24.24.0",
-    "tsx": "^4.23.16",
-    "typescript": "5.9",
-    "vite": "^7.3.8"
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
   }
 }

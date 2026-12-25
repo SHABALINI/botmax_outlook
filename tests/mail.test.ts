@@ -75,13 +75,14 @@ test('синтетическое MIME: вложенные части, русск
 
 test('HTTP и PostgreSQL с имитацией Google: изоляция, дедупликация, повторный вход и CSRF', {
   skip: !process.env.TEST_DATABASE_URL,
-}, async () => {
+}, async t => {
   const { db, pool } = connectDatabase(process.env.TEST_DATABASE_URL!);
   const store = mailStore(db);
   const prefix = crypto.randomUUID();
   const owners = new Set<string>();
   let revoked = '';
   let expired = false;
+  let googleCalls = 0;
   const router = mailRouter(store, config, {
     url: state => '/fixture?state=' + state,
     async exchange(code) {
@@ -90,6 +91,7 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
     },
     async revoke(refresh) { revoked = refresh; return true; },
     mailbox(refresh) {
+      googleCalls++;
       const metadata = async (externalId: string) => ({
         externalId, subject: 'Тест', sender: 'Тест', receivedAt: new Date().toISOString(),
       });
@@ -98,10 +100,16 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
         currentCursor: async () => '100',
         profile: async () => ({ email: 'test@example.invalid' }), metadata,
         async list({ pageToken }) {
+          googleCalls++;
+          if (pageToken === 'categories') {
+            return { messages: ['z', 'shared'].map(externalId => ({ externalId, sender: 'news@lms.example.invalid',
+              subject: 'Лабораторная', unread: externalId === 'z', receivedAt: new Date(0).toISOString() })),
+              nextPageToken: 'more' };
+          }
           if (expired) throw { response: { status: 400, data: { error: 'invalid_grant' } } };
           return { messages: [await metadata(refresh.slice(-1) + (pageToken ?? ''))], nextPageToken: 'next' };
         },
-        async getPlainText() { return 'Синтетическое письмо'; },
+        async getPlainText() { googleCalls++; return 'Синтетическое письмо'; },
       };
     },
   });
@@ -110,10 +118,11 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const port = address.port;
-  async function call(path: string, cookie = '', headers: Record<string, string> = {}, payload?: object) {
-    const req = request({ host: '127.0.0.1', port, path, method: payload || path.endsWith('disconnect') ? 'POST' : 'GET',
+  async function call(path: string, cookie = '', headers: Record<string, string> = {}, payload?: object | string, method?: string) {
+    const req = request({ host: '127.0.0.1', port, path,
+      method: method ?? (payload || path.endsWith('disconnect') ? 'POST' : 'GET'),
       headers: { Host: 'localhost:3000', cookie, ...headers } });
-    req.end(payload && JSON.stringify(payload));
+    req.end(typeof payload === 'string' ? payload : payload && JSON.stringify(payload));
     const [res] = await once(req, 'response');
     let body = '';
     for await (const chunk of res) body += chunk;
@@ -171,6 +180,55 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
     assert.equal(items.length, 1);
     assert.equal(items[0].externalId, 'a');
     assert.equal(items[0].text, undefined);
+    await t.test('Категории HTTP — владелец, Origin, CSRF, строгий JSON, ручной other и сброс', async () => {
+      const headers = { Origin: localOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token };
+      const patch = (body: object | string, id = 'shared', cookie = a.cookie, auth = headers) =>
+        call('/api/messages/' + id + '/category', cookie, auth, body, 'PATCH');
+      const list = async (cookie: string) => JSON.parse((await call('/api/messages?pageToken=categories', cookie)).body);
+      const auto = { externalId: 'shared', category: 'lms', automaticCategory: 'lms', categorySource: 'auto' };
+      const manual = { ...auto, category: 'other', categorySource: 'manual' };
+      const page = await list(a.cookie);
+      assert.equal(page.nextPageToken, 'more');
+      assert.deepEqual(page.messages.map((m: { externalId: string; unread: boolean }) => [m.externalId, m.unread]),
+        [['z', true], ['shared', false]]);
+      assert.equal(page.messages[1].category, 'lms');
+      assert.equal(page.messages[1].categorySource, 'auto');
+      await list(b.cookie);
+      const changes = { category: 'other' };
+      const count = googleCalls;
+      assert.equal((await patch(changes, 'shared', '')).status, 401);
+      assert.equal((await patch(changes, 'shared', b.cookie)).status, 403);
+      assert.equal((await patch(changes, 'shared', a.cookie, { ...headers, Origin: 'https://example.invalid' })).status, 403);
+      assert.equal((await patch(changes, 'shared', a.cookie, { ...headers, 'X-CSRF-Token': '' })).status, 403);
+      for (const body of [{}, [], '{', { category: 2 }, { category: 'work' }, { category: 'x'.repeat(1024) },
+        { ...changes, userId: 'x' }, { ...changes, accountId: 'x' }, { ...changes, maxId: 'x' }]) {
+        assert.equal((await patch(body)).status, 400);
+      }
+      assert.equal((await patch(changes, '!')).status, 400);
+      const foreign = await patch(changes, 'b');
+      assert.equal(foreign.status, 404);
+      assert.deepEqual(foreign, await patch(changes, 'unknown'));
+      assert.equal(await store.setCategory({ ...a.owner, userId: b.owner.userId }, 'shared', 'events'), undefined);
+      for (let i = 0; i < 2; i++) {
+        const result = await patch(changes);
+        assert.equal(result.status, 200);
+        assert.deepEqual(JSON.parse(result.body), manual);
+      }
+      assert.equal(googleCalls, count);
+      assert.equal((await list(b.cookie)).messages[1].categorySource, 'auto');
+      assert.equal((await list(again.cookie)).messages[1].category, 'other');
+      const detail = JSON.parse((await call('/api/messages/shared', a.cookie)).body);
+      const metadata = JSON.parse((await saved(token, ['shared'])).body).messages[0];
+      assert.deepEqual(detail, { ...metadata, text: 'Синтетическое письмо' });
+      assert.deepEqual(metadata, { ...manual, sender: 'news@lms.example.invalid', subject: 'Лабораторная',
+        receivedAt: new Date(0).toISOString() });
+      const beforeReset = googleCalls;
+      assert.deepEqual(JSON.parse((await patch({ category: null })).body), auto);
+      assert.equal(googleCalls, beforeReset);
+      assert.equal((await list(a.cookie)).messages[1].categorySource, 'auto');
+      const rows = await db.select().from(messages).where(eq(messages.accountId, a.owner.accountId));
+      assert.ok(rows.every(row => !row.notifyPending && !row.deliveryAttempts && !row.notifiedAt));
+    });
     const post = async (cookie: string, body: object, token?: string, origin = localOrigin) =>
       call('/api/max', cookie, { Origin: origin, 'Content-Type': 'application/json',
         'X-CSRF-Token': token ?? (await settings(cookie)).csrf }, body);

@@ -1,8 +1,8 @@
 import { and, eq, getTableColumns, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { MailProvider } from '../providers/mail-provider.js';
-import type { MailMetadata } from '../../shared/types/mail.js';
-import { pauseRevoked, type Database, type Transaction } from '../database/links.js';
-import { accounts, messages, users } from '../database/schema.js';
+import { saveMessages } from '../database/message-categories.js';
+import { pauseRevoked, type Database } from '../database/links.js';
+import { accounts, users } from '../database/schema.js';
 
 export type Mailbox = (account: typeof accounts.$inferSelect) => MailProvider;
 export const active = and(eq(accounts.provider, 'gmail'), isNotNull(accounts.linkId),
@@ -12,20 +12,6 @@ export const active = and(eq(accounts.provider, 'gmail'), isNotNull(accounts.lin
 export function dueAccounts(db: Database) {
   return db.select({ id: accounts.id }).from(accounts).innerJoin(users, eq(users.id, accounts.userId))
     .where(and(active, or(isNull(accounts.syncAfter), lte(accounts.syncAfter, new Date()))));
-}
-
-async function enqueue(tx: Transaction, accountId: string, items: MailMetadata[]) {
-  // Строка из /mail уже может существовать. Повтор не меняет отметку доставки или срок повтора.
-  for (let i = 0; i < items.length; i += 250) {
-    await tx.insert(messages).values(items.slice(i, i + 250).map(item => ({
-      accountId, externalId: item.externalId, sender: item.sender, subject: item.subject,
-      receivedAt: new Date(item.receivedAt), notifyPending: true,
-    }))).onConflictDoUpdate({
-      target: [messages.accountId, messages.externalId],
-      set: { notifyPending: true },
-      setWhere: and(isNull(messages.notifiedAt), eq(messages.deliveryAttempts, 0), eq(messages.notifyPending, false))!,
-    });
-  }
 }
 
 export function syncAccount(db: Database, id: string, mailbox: Mailbox, signal: AbortSignal) {
@@ -59,7 +45,7 @@ export function syncAccount(db: Database, id: string, mailbox: Mailbox, signal: 
     if (!valid) return;
     const since = account.initializedAt.getTime();
     const recent = result.messages.filter(m => Date.parse(m.receivedAt) >= since);
-    await enqueue(tx, id, recent);
+    await saveMessages(tx, id, recent, 'history');
     await tx.update(accounts).set({ syncCursor: result.cursor, syncFailures: 0, syncAfter: null,
       ...result.reset && { initializedAt: new Date() } }).where(current);
   });

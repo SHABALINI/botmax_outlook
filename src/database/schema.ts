@@ -34,6 +34,7 @@ export const messages = pgTable('messages', {
   subject: text().notNull(),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
   category: category().notNull().default('other'),
+  categoryOverride: category('category_override'),
   notifyPending: boolean('notify_pending').notNull().default(false),
   deliveryAttempts: integer('delivery_attempts').notNull().default(0),
   retryAt: timestamp('retry_at', { withTimezone: true }),

@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { LinkError } from '../database/links.js';
 import { json, Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
-import type { MailAccount, MailDetail } from '../../shared/types/mail.js';
+import { categories, type MailAccount, type MailDetail } from '../../shared/types/mail.js';
 import type { mailStore } from '../database/mail.js';
 import type { MailProvider } from '../providers/mail-provider.js';
 import { configSchema, googleAccess, localOrigin } from '../auth/oauth.js';
@@ -14,6 +14,7 @@ const callback = z.object({ state: z.string().length(43), code: z.string().min(1
   error: z.string().optional() });
 const page = z.strictObject({ pageToken: z.string().min(1).max(2048).optional() });
 const params = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) });
+const correction = z.strictObject({ category: z.enum(categories).nullable() });
 const empty = z.strictObject({});
 
 export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<typeof configSchema>,
@@ -138,8 +139,8 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     if (!query.success) return res.status(400).json({ error: 'Проверьте параметры страницы.' });
     const token = query.data.pageToken;
     const result = await mailbox().list(token ? { pageToken: token } : {});
-    await store.save(owner.accountId, result.messages);
-    res.json(result);
+    const messages = await store.save(owner.accountId, result.messages);
+    res.json({ ...result, messages });
   }));
   // Избранное хранит только идентификаторы. Возвращаем метаданные из уже открытых страниц владельца.
   router.post('/api/messages/saved', protectedAction, json({ limit: '48kb' }), authorized(async (req, res, { owner }) => {
@@ -157,6 +158,16 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     const text = await mailbox().getPlainText(mail.externalId);
     res.json({ ...mail, text } satisfies MailDetail);
   }));
+
+  router.patch('/api/messages/:id/category', protectedAction, json({ limit: '1kb' }),
+    authorized(async (req, res, { owner }) => {
+      const path = params.safeParse(req.params);
+      const input = correction.safeParse(req.body);
+      if (!path.success || !input.success) return res.status(400).json({ error: 'Проверьте письмо и категорию.' });
+      const result = await store.setCategory(owner, path.data.id, input.data.category);
+      if (!result) return res.status(404).json({ error: 'Письмо не найдено.' });
+      res.json(result);
+    }));
 
   const errors: ErrorRequestHandler = (error, req, res, _next) => {
     if (error instanceof LinkError) return res.status(error.status).json({ error: error.message });

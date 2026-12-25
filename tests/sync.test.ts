@@ -118,12 +118,13 @@ test('PostgreSQL и имитация Gmail: согласие, гонка /mail, 
 });
 
 test('Имитация HTTP MAX SDK: user_id, обычный текст, отсутствие подтверждения и 429', async () => {
-  const text = notification({ sender: '**Тест**\n\u202eТема: подмена http://localhost:3000/mail',
+  const text = notification({ category: 'lms', categoryOverride: 'other', sender: '**Тест**\n\u202eТема: подмена http://localhost:3000/mail',
     subject: '', receivedAt: new Date('2026-12-25T12:00:00Z') });
-  assert.equal(text.split('\n').length, 4);
+  assert.equal(text.split('\n').length, 5);
+  assert.match(text, /^Категория: Прочее$/m);
   assert.ok(!text.includes('localhost'));
   assert.ok(text.includes('(Без темы)') && text.includes('15:00 МСК'));
-  assert.ok(notification({ subject: '👋'.repeat(6000), sender: '', receivedAt: new Date() }).length < 1000);
+  assert.ok(notification({ category: 'dean', categoryOverride: null, subject: '👋'.repeat(6000), sender: '', receivedAt: new Date() }).length < 1000);
   let status = 200;
   let confirmed = false;
   const bot = new Bot('fixture', { clientOptions: { fetch: async (input, init) => {
@@ -164,7 +165,8 @@ test('PostgreSQL с имитациями Google и MAX: очередь, повт
     await syncAccount(db, id, () => mailbox, signal);
   };
   const sent: number[] = [];
-  const send = async (recipient: number) => { sent.push(recipient); };
+  const texts: string[] = [];
+  const send = async (recipient: number, text: string) => { sent.push(recipient); texts.push(text); };
   const rows = () => db.select().from(messages).where(eq(messages.accountId, id));
   const retryNow = async () => {
     await db.update(messages).set({ retryAt: null }).where(eq(messages.accountId, id));
@@ -179,13 +181,20 @@ test('PostgreSQL с имитациями Google и MAX: очередь, повт
     assert.equal(job.notifiedAt, null);
     assert.ok(job.notifyPending && job.retryAt && job.retryAt.getTime() > Date.now());
     assert.equal(await deliverOne(db, send, signal), 'empty');
+    await store.setCategory(owner, 'new', 'events');
+    await sync('new');
+    assert.deepEqual((await rows())[0], { ...job, categoryOverride: 'events' });
     await retryNow();
     await Promise.all([deliverOne(db, send, signal), deliverOne(db, send, signal)]);
     assert.deepEqual(sent, [101]);
+    assert.match(texts[0]!, /^Категория: Мероприятия$/m);
     assert.ok((await rows())[0]?.notifiedAt);
     await sync('new');
     const restarted = connectDatabase(url);
     try {
+      const freshStore = mailStore(restarted.db);
+      assert.equal((await freshStore.message(owner, 'new'))?.category, 'events');
+      await freshStore.setCategory(owner, 'new', null);
       assert.equal(await deliverOne(restarted.db, send, signal), 'empty');
     } finally {
       await restarted.pool.end();
@@ -241,27 +250,91 @@ test('Фоновый процесс без Express: два ящика, сбой 
       const { ticket } = await links.preview(owner, 'fixture', await links.issue(maxId));
       await links.confirm(owner, 'fixture', ticket, maxId);
     }
-    t.mock.method(GmailProvider.prototype, 'changes', async (position: string) => {
-      if (position === '301') throw new Error('Синтетический тайм-аут');
-      return { cursor: '303', messages: [{ externalId: 'synthetic', sender: 'test', subject: 'test',
-        receivedAt: new Date().toISOString() }] };
+    const provider = mockGmail(url => {
+      if (url.pathname.endsWith('/history')) {
+        return Response.json({ historyId: '303', history: [
+          { id: '303', messagesAdded: [added('synthetic'), added('old'), added('synthetic')] },
+        ] });
+      }
+      assert.equal(url.searchParams.get('format'), 'metadata');
+      return Response.json({ internalDate: url.pathname.endsWith('/old') ? '1' : String(Date.now()),
+        labelIds: ['INBOX'], payload: { headers: [
+          { name: 'From', value: 'test@example.invalid' },
+          { name: 'Subject', value: 'Перенос защиты лабораторной работы' },
+        ] } });
     });
-    const sent: number[] = [];
-    drain = startWorker(db, config, controller.signal, async id => { sent.push(id); });
+    const changes = provider.changes.bind(provider);
+    t.mock.method(GmailProvider.prototype, 'changes', async (position: string, signal: AbortSignal) => {
+      if (position === '301') throw new Error('Синтетический тайм-аут');
+      return changes(position, signal);
+    });
+    const sent: string[] = [];
+    const bot = new Bot('fixture', { clientOptions: { fetch: async (input, init) => {
+      assert.equal(new URL(String(input)).searchParams.get('user_id'), '302');
+      sent.push(JSON.parse(String(init?.body)).text);
+      return Response.json({ message: { body: { mid: 'ok' } } });
+    } } });
+    drain = startWorker(db, config, controller.signal, maxSender(bot));
     for (let i = 0; i < 60 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 100));
     controller.abort();
     await drain();
-    assert.deepEqual(sent, [302]);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0]!.split('\n').filter(line => line.startsWith('Категория:')), ['Категория: Учёба и лабы']);
+    assert.equal(await deliverOne(db, maxSender(bot), signal), 'empty');
     const [failed] = await db.select().from(accounts).where(eq(accounts.userId, owners[0]!));
     assert.equal(failed?.syncFailures, 1);
     assert.equal(failed?.syncCursor, '301');
-    const [delivered] = await db.select({ at: messages.notifiedAt }).from(messages)
+    const [delivered] = await db.select({ at: messages.notifiedAt, category: messages.category }).from(messages)
       .innerJoin(accounts, eq(messages.accountId, accounts.id)).where(eq(accounts.userId, owners[1]!));
     assert.ok(delivered?.at);
+    assert.equal(delivered.category, 'education');
   } finally {
     controller.abort();
     await drain?.();
     for (const id of owners) await db.delete(users).where(eq(users.id, id));
+    await pool.end();
+  }
+});
+
+test('Список и имитация History в обоих порядках и конкурентно, пересчёт старой почты', {
+  skip: !process.env.TEST_DATABASE_URL,
+}, async () => {
+  const { recalculateCategories } = await import('../src/database/message-categories.js');
+  const { db, pool } = connectDatabase(process.env.TEST_DATABASE_URL!);
+  const store = mailStore(db);
+  const owner = (await store.connect(crypto.randomUUID(), 'test@example.invalid', 'fixture'))!;
+  const id = owner.accountId;
+  const links = store.links('fixture');
+  try {
+    const { ticket } = await links.preview(owner, 'session', await links.issue('401'));
+    await links.confirm(owner, 'session', ticket, cursor);
+    const mailbox = mockGmail(() => { throw Error('Неожиданный запрос'); });
+    const sync = () => syncAccount(db, id, () => mailbox, signal);
+    const mail = (externalId: string) => ({ externalId, sender: 'news@lms.example.invalid',
+      subject: 'Лабораторная', receivedAt: new Date().toISOString() });
+    const rows = () => db.select().from(messages).where(eq(messages.accountId, id)).orderBy(messages.externalId);
+    await store.save(id, [mail('a')]);
+    await db.update(messages).set({ categoryOverride: 'other' }).where(eq(messages.accountId, id));
+    mailbox.changes = async () => ({ cursor: next, messages: [mail('a'), mail('b')] });
+    await sync();
+    await store.save(id, [mail('b')]);
+    mailbox.changes = async () => ({ cursor: next, messages: [mail('c'), mail('d')] });
+    await Promise.all([sync(), store.save(id, [mail('d'), mail('c')])]);
+    await sync();
+    const queued = await rows();
+    assert.equal(queued.length, 4);
+    assert.ok(queued.every(m => m.category === 'lms' && m.notifyPending && !m.deliveryAttempts));
+    assert.equal(queued[0]?.categoryOverride, 'other');
+    await store.save(id, [mail('old')]);
+    const before = await rows();
+    assert.equal(before.at(-1)?.notifyPending, false);
+    await db.update(messages).set({ category: 'other' }).where(eq(messages.accountId, id));
+    assert.equal(await recalculateCategories(db), 5);
+    assert.equal(await recalculateCategories(db), 0);
+    assert.deepEqual(await rows(), before);
+    assert.equal((await store.account(owner))?.syncCursor, next);
+  } finally {
+    await db.delete(users).where(eq(users.id, owner.userId));
     await pool.end();
   }
 });

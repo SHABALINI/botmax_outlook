@@ -3,9 +3,11 @@ import { and, eq, isNull, lte, or } from 'drizzle-orm';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Database } from '../database/links.js';
 import { accounts, messages, users } from '../database/schema.js';
+import { categoryColumns } from '../database/message-categories.js';
+import { categoryFields, categoryNames } from './classification.js';
 import { active } from './sync.js';
 
-type Notification = Pick<typeof messages.$inferSelect, 'sender' | 'subject' | 'receivedAt'>;
+type Notification = Pick<typeof messages.$inferSelect, 'sender' | 'subject' | 'receivedAt' | 'category' | 'categoryOverride'>;
 export type Send = (id: number, text: string) => Promise<void>;
 const moscow = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Moscow' });
 
@@ -21,6 +23,7 @@ export function notification(mail: Notification) {
     'Новое письмо',
     'От: ' + line(mail.sender, 'Неизвестный отправитель', 200),
     'Тема: ' + line(mail.subject, '(Без темы)', 400),
+    'Категория: ' + categoryNames[categoryFields(mail).category],
     'Время: ' + moscow.format(mail.receivedAt) + ' МСК',
   ].join('\n');
 }
@@ -38,7 +41,7 @@ export function deliverOne(db: Database, send: Send, signal: AbortSignal) {
   return db.transaction(async tx => {
     // Блокировка связи до ответа MAX сериализует отправку с паузой, отвязкой и удалением.
     const [job] = await tx.select({ id: messages.id, recipient: users.maxId, attempts: messages.deliveryAttempts,
-      sender: messages.sender, subject: messages.subject, receivedAt: messages.receivedAt }).from(messages)
+      sender: messages.sender, subject: messages.subject, receivedAt: messages.receivedAt, ...categoryColumns }).from(messages)
       .innerJoin(accounts, eq(messages.accountId, accounts.id)).innerJoin(users, eq(accounts.userId, users.id))
       .where(and(active, eq(messages.notifyPending, true), isNull(messages.notifiedAt),
         or(isNull(messages.retryAt), lte(messages.retryAt, new Date()))))

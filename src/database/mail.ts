@@ -1,5 +1,7 @@
+import { categoryColumns, saveMessages } from './message-categories.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import type { MailMetadata } from '../../shared/types/mail.js';
+import { categoryFields } from '../services/classification.js';
+import type { Category, MailMetadata } from '../../shared/types/mail.js';
 import type { Owner } from '../auth/sessions.js';
 import { type Database, owned, disconnect, linkStore, pauseRevoked } from './links.js';
 import { users, accounts, messages } from './schema.js';
@@ -32,21 +34,32 @@ export function mailStore(db: Database) {
       return row;
     },
     async save(accountId: string, items: MailMetadata[]) {
-      if (!items.length) return;
-      await db.insert(messages).values(items.map(item => ({
-        accountId, externalId: item.externalId, sender: item.sender, subject: item.subject,
-        receivedAt: new Date(item.receivedAt),
-      }))).onConflictDoNothing({ target: [messages.accountId, messages.externalId] });
+      if (!items.length) return [];
+      return db.transaction(async tx => {
+        // Как в History, берём блокировку аккаунта до строк писем (включая проверку FK).
+        const [account] = await tx.select({ id: accounts.id }).from(accounts)
+          .where(eq(accounts.id, accountId)).for('key share');
+        if (!account) throw new Error('Аккаунт отключён');
+        return saveMessages(tx, accountId, items, 'list');
+      });
     },
     async saved(owner: Owner, ids: string[]) {
       const rows = await db.select({ externalId: messages.externalId, subject: messages.subject,
-        sender: messages.sender, receivedAt: messages.receivedAt }).from(messages)
+        sender: messages.sender, receivedAt: messages.receivedAt, ...categoryColumns }).from(messages)
         .innerJoin(accounts, eq(messages.accountId, accounts.id))
         .where(and(owned(owner), inArray(messages.externalId, ids)));
-      return rows.map(row => ({ ...row, receivedAt: row.receivedAt.toISOString() }));
+      return rows.map(({ category, categoryOverride, ...row }) => ({
+        ...row, receivedAt: row.receivedAt.toISOString(), ...categoryFields({ category, categoryOverride }),
+      }));
     },
     async message(owner: Owner, id: string) {
       return (await this.saved(owner, [id]))[0];
+    },
+    async setCategory(owner: Owner, externalId: string, categoryOverride: Category | null) {
+      const [row] = await db.update(messages).set({ categoryOverride }).from(accounts)
+        .where(and(owned(owner), eq(messages.accountId, accounts.id), eq(messages.externalId, externalId)))
+        .returning({ externalId: messages.externalId, ...categoryColumns });
+      if (row) return { externalId: row.externalId, ...categoryFields(row) };
     },
     async remove(owner: Owner) {
       await disconnect(db, owner);
