@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Входящие · Почта ВятГУ</title>
+  <link rel="stylesheet" href="/assets/mail.css">
+  <script type="module" src="/assets/mail.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+        <rect width="40" height="40" rx="13" fill="#3855df"/>
+        <rect x="9" y="12" width="22" height="16" rx="3" stroke="white" stroke-width="2"/>
+        <path d="m10 14 10 8 10-8" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      Почта ВятГУ <small>Локальный доступ</small>
+    </header>
+    <section id="guest" hidden>
+      <h1>Подключите почту</h1>
+      <p>Google подтвердит ваш адрес и предоставит доступ к чтению Gmail. Приложение покажет входящие, сохранив статус прочтения. Отправлять письма оно не сможет.</p>
+      <a href="/auth/google">Подключить Gmail</a>
+      <p>Используйте обычный браузер на этом компьютере.</p>
+    </section>
+    <section id="inbox" hidden>
+      <div class="toolbar">
+        <div><h1>Входящие</h1><span id="email"></span></div>
+        <button id="reload">Обновить</button>
+        <button id="disconnect">Отключить почту</button>
+      </div>
+      <div id="list"></div>
+      <button id="more" hidden>Следующая страница ↓</button>
+    </section>
+    <p role="status" id="status">Проверяем подключение…</p>
+    <button id="retry" hidden>Повторить</button>
+  </main>
+</body>
+</html>

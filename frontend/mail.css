@@ -1,0 +1,32 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: #f2f5fc; color: #18213f; font: 16px/1.55 system-ui, sans-serif }
+main { width: min(920px, 94%); margin: 6vh auto; padding-bottom: 40px; overflow-wrap: anywhere }
+header, .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap }
+header { font-weight: 700; margin: 0 8px 24px; font-size: 19px }
+small { margin-left: auto; color: #485c8d; font-size: 13px; font-weight: 500 }
+section { background: white; padding: clamp(16px,4vw,36px); border-radius: 24px; box-shadow: 0 14px 48px #23336a0c }
+#guest { max-width: 570px; margin: 10vh auto 0 }
+h1 { font-size: clamp(26px,5vw,34px); line-height: 1.2; letter-spacing: -.035em; margin: 0 0 6px }
+p, time, span { color: #52607c }
+#guest p:last-child, time { font-size: 13px; margin-bottom: 0 }
+#status { text-align: center }
+a, button { display: inline-block; background: #3855df; color: white; border: 0; border-radius: 12px; padding: 11px 16px; font: 600 15px/1.5 system-ui; cursor: pointer; text-decoration: none }
+a:hover, button:hover { background: #243fc4 }
+button:disabled { opacity: .55; cursor: wait }
+#disconnect { color: #a12240; background: #fff1f3 }
+.toolbar { margin-bottom: 24px }
+.toolbar div { flex: 1 1 260px }
+#more, #retry { display: block; margin: 20px auto 0; background: #edf1ff; color: #2440ba }
+article { border-top: 1px solid #e3e8f4 }
+article button { background: white; color: inherit; display: grid; text-align: left; grid-template-columns: 1fr 1.5fr auto; width: 100%; gap: 12px; padding: 18px 8px; align-items: baseline }
+article button:hover, [aria-expanded=true] { background: #f3f6ff }
+article span { font-weight: 400 }
+article p { margin: 0; padding: 16px 8px 26px; white-space: pre-wrap; color: #273355 }
+@media (max-width: 650px) {
+  main { margin-top: 24px }
+  article button { grid-template-columns: 1fr auto; gap: 6px }
+  article span { grid-row: 2; grid-column: 1 / -1 }
+  button { padding-inline: 10px }
+  #guest { margin-top: 0 }
+}

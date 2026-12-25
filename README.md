@@ -1,6 +1,6 @@
 # Почта ВятГУ · запуск демо MAX после перезагрузки
 
-Откройте [бота в MAX](https://max.ru/se1000017467_1_bot). Команда `/start` показывает приветствие, `/demo` — пример уведомления с тестовым письмом. Gmail пока не подключён.
+Откройте [бота в MAX](https://max.ru/se1000017467_1_bot). Команда `/start` показывает приветствие, `/demo` — пример уведомления с тестовым письмом. У демо нет доступа к Gmail. [Локальная проверка Gmail](#gmail) запускается отдельно.
 
 ## Запуск с кнопкой «Открыть тестовое письмо»
 
@@ -58,6 +58,36 @@ npm run bot
 
 Публичный порт 3001 отдаёт только тестовое письмо и CSS. Не используйте временный туннель для OAuth и реальной почты. Не публикуйте .env.
 
+<a id="gmail"></a>
+
+## Gmail на этом компьютере
+
+В обычном браузере откройте [локальные входящие](http://localhost:3000/mail). Используйте именно localhost, вне MAX и других WebView. Если сервер и PostgreSQL уже работают, повторно запускать их не нужно. После перезагрузки в корне проекта выполните
+
+```sh
+npm run db:local:start
+npm run db:migrate
+npm run build
+npm start
+```
+
+1. Проверьте [состояние базы](http://localhost:3000/health). Ожидается connected.
+2. Нажмите «Подключить Gmail», выберите тестовый аккаунт из Google Cloud и разрешите чтение. Для показа используйте ящик с синтетическими письмами.
+3. Проверьте адрес, до десяти входящих и раскрытие текста по нажатию на строку. Кнопка следующей страницы доступна, если Google вернул pageToken. Проверьте «Обновить» и сохранение статуса непрочитанного письма в Gmail.
+4. «Отключить почту» удалит аккаунт с токеном и метаданными, завершит его сессии и запросит отзыв доступа. [Отзыв Google](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) распространяется на разрешения этого пользователя для всего проекта. Если отзыв не подтверждён, проверьте [подключения Google](https://myaccount.google.com/connections).
+
+### Конфигурация и диагностика
+
+Заполните локальный .env по .env.example. Для почтовых маршрутов нужны PORT=3000, DATABASE_URL, GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET веб-клиента, GOOGLE_REDIRECT_URI=http://localhost:3000/auth/google/callback, SESSION_SECRET от 32 символов и отдельный TOKEN_ENCRYPTION_KEY из 64 hex-символов. PUBLIC_BASE_URL относится к кнопке демо, оставьте текущий адрес или пустую строку. Не направляйте туннель на порт 3000. При неполной конфигурации сервер укажет имена полей, почтовые маршруты будут выключены.
+
+В Google Cloud должен быть включён Gmail API. При redirect_uri_mismatch сверьте точный callback с разрешённым URI веб-клиента. При отказе проверьте список тестовых пользователей и согласие на gmail.readonly. При истечении доступа пройдите вход заново. Не отправляйте для диагностики URL возврата, cookie, токены и реальные письма.
+
+[Authorization Code Flow](https://developers.google.com/identity/protocols/oauth2/web-server) использует PKCE, offline, openid, userinfo.email и gmail.readonly. Одноразовый state живёт 10 минут, сессия после входа — час. Сессии хранятся в памяти одного процесса. Перезапуск требует нового входа. Вход проверяет подпись ID token, audience, подтверждённый email и адрес Gmail. Ключ аккаунта — провайдер и [Google sub](https://developers.google.com/identity/openid-connect/openid-connect). MAX ID остаётся пустым. Refresh token зашифрован AES-256-GCM, access token существует только в памяти. Завершение сессии само по себе не удаляет аккаунт.
+
+- GET /auth/google начинает вход, GET /auth/google/callback обрабатывает возврат. POST /auth/google/disconnect принимает только запросы с локальным Origin и заголовком X-Mail-Action со значением disconnect.
+- GET /api/account возвращает email. GET /api/messages принимает необязательный pageToken. GET /api/messages/:id принимает внешний ID из ранее полученного списка текущего аккаунта.
+- [Список Gmail](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) ограничен INBOX. [Детали Gmail](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) запрашиваются в формате metadata для списка и full при открытии. Файлы отдельно не скачиваются. Для вынесенной текстовой части возможен дополнительный запрос. HTML преобразуется в простой текст без сохранения оформления. Тела писем не записываются в БД.
+
 ## Установка и разработка
 
 Этот раздел нужен при первой установке или для работы с основным приложением на порту 3000.
@@ -83,7 +113,7 @@ npm run dev
 
 ### Текущая машина
 
-Для проекта уже создан отдельный локальный кластер PostgreSQL 16 в `data/postgres` (исключён из Git). База и роль — `maxmail`, адрес — `127.0.0.1:55433`. Порт 5432 занят системным PostgreSQL. Миграция применена. После перезагрузки компьютера выполните из корня проекта:
+Для проекта уже создан отдельный локальный кластер PostgreSQL 16 в `data/postgres` (исключён из Git). База и роль — `maxmail`, адрес — `127.0.0.1:55433`. Порт 5432 занят системным PostgreSQL. Миграции 0000 и 0001 применены. После перезагрузки компьютера выполните из корня проекта:
 
 ```sh
 npm run db:local:start
@@ -123,15 +153,14 @@ npm start
 ## Устройство
 
 - src/server.ts запускает Express, src/app.ts связывает EJS и src/routes с HTTP. frontend/ содержит vanilla TS и CSS, views/ — шаблон. shared/types/ задаёт метаданные и категории.
-- src/database/ содержит подключение, схему и мигратор. users хранит MAX ID и настройку уведомлений, accounts — принадлежность, идентификатор провайдера, поле для зашифрованного refresh token и курсор, messages — метаданные, категорию и состояние уведомления. Тела писем не сохраняются.
-- src/auth/, src/providers/ и src/services/ пока содержат только контракты. Планируемый поток — OAuth → MailProvider → синхронизация → классификация → сохранение → уведомление MAX. Для Graph потребуется отдельный адаптер авторизации и MailProvider. На первой синхронизации старые письма должны остаться без уведомления.
-- Каждый запрос к письмам должен проверять владельца через accounts.max_id по серверной сессии. Уникальность (account_id, external_id) предотвращает повторную запись. Доставку уведомлений ещё предстоит реализовать и проверить.
+- src/database/ содержит подключение, схему и мигратор. users хранит внутренний UUID, необязательный MAX ID и настройку уведомлений, accounts — принадлежность, идентификатор провайдера, поле для зашифрованного refresh token и курсор, messages — метаданные, категорию и состояние уведомления. Тела писем не сохраняются.
+- src/auth/ содержит OAuth, сессии и шифрование. src/providers/ реализует MailProvider для Gmail. src/database/mail.ts проверяет владельца через accounts.user_id и ID аккаунта из сессии. Уникальность (account_id, external_id) предотвращает дубликаты.
+- tests/mail.test.ts использует синтетические данные и имитацию HTTP Google. Для полного запуска обоих тестов PostgreSQL примените миграции на отдельной тестовой БД и передайте её URL в TEST_DATABASE_URL. Без этой переменной они пропускаются.
 
-## Ориентиры следующего этапа
+## Ориентиры следующих этапов
 
-Реальные секреты вводить только в локальный .env. Переменные Google, SESSION_SECRET и TOKEN_ENCRYPTION_KEY пока не используются. Не отправлять письма внешним сервисам ИИ.
+Привязка к MAX, синхронизация, классификация и уведомления пока не реализованы. Не передавать переписку внешнему ИИ.
 
-- [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) во внешнем браузере, одноразовый state с ограниченным сроком, offline-доступ, callback http://localhost:3000/auth/google/callback (ещё нет маршрута). [Gmail API](https://developers.google.com/workspace/gmail/api/guides/list-messages) с gmail.readonly, messages.list и messages.get.
 - [MAX Bot API](https://dev.max.ru/docs-api) на platform-api2.max.ru, Authorization в заголовке. Для разработки [GET /updates](https://dev.max.ru/docs-api/methods/GET/updates) без одновременного webhook, отправка через [POST /messages](https://dev.max.ru/docs-api/methods/POST/messages).
 - [MAX Bridge](https://dev.max.ru/docs/webapps/bridge) через официальный скрипт https://st.max.ru/js/max-web-app.js при подключении Mini App. На сервере [проверять подпись initData](https://dev.max.ru/docs/webapps/validation) и свежесть auth_date до привязки MAX ID. Не доверять initDataUnsafe.
 - [Официальный навык MAX](https://github.com/max-messenger/max-agents-skill) уже доступен в текущем Codex. Для другого окружения установите по README репозитория в ~/.agents/skills/max-messenger и откройте новую сессию. Версии сверяйте с [TypeScript SDK](https://github.com/max-messenger/max-bot-api-client-ts).

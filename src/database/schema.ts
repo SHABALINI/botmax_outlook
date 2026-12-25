@@ -4,20 +4,21 @@ import { categories } from '../../shared/types/mail.js';
 export const category = pgEnum('category', categories);
 
 export const users = pgTable('users', {
-  maxId: text('max_id').primaryKey(),
+  id: uuid().defaultRandom().primaryKey(),
+  maxId: text('max_id').unique(),
   notificationsEnabled: boolean('notifications_enabled').notNull().default(true),
 });
 
 export const accounts = pgTable('accounts', {
   id: uuid().defaultRandom().primaryKey(),
-  maxId: text('max_id').notNull().references(() => users.maxId, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   provider: text().notNull(),
   subject: text().notNull(),
   email: text().notNull(),
   encryptedRefreshToken: text('encrypted_refresh_token').notNull(),
   syncCursor: text('sync_cursor'),
   initializedAt: timestamp('initialized_at', { withTimezone: true }),
-}, table => [unique().on(table.maxId, table.provider, table.subject)]);
+}, table => [unique().on(table.provider, table.subject)]);
 
 export const messages = pgTable('messages', {
   id: uuid().defaultRandom().primaryKey(),

@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import type { Request, Response } from 'express';
+import { eq } from 'drizzle-orm';
+import { createApp } from '../src/app.js';
+import { tokenVault } from '../src/auth/tokens.js';
+import { Sessions } from '../src/auth/sessions.js';
+import { googleAccess, localOrigin } from '../src/auth/oauth.js';
+import { decodeHeader, readText } from '../src/providers/mime.js';
+import { mailRouter } from '../src/routes/mail.js';
+import { connectDatabase } from '../src/database/client.js';
+import { mailStore } from '../src/database/mail.js';
+import { users, messages } from '../src/database/schema.js';
+
+const config = {
+  GOOGLE_CLIENT_ID: 'fixture', GOOGLE_CLIENT_SECRET: 'fixture',
+  GOOGLE_REDIRECT_URI: localOrigin + '/auth/google/callback',
+  TOKEN_ENCRYPTION_KEY: 'aa'.repeat(32), SESSION_SECRET: 's'.repeat(32),
+  DATABASE_URL: 'postgresql://localhost/test', PORT: '3000' as const, PUBLIC_BASE_URL: '',
+};
+
+test('AES-GCM: случайный IV, проверка тега, шифротекста и владельца', () => {
+  const vault = tokenVault(config.TOKEN_ENCRYPTION_KEY);
+  const encrypted = vault.encrypt('секрет', 'one');
+  assert.notEqual(encrypted, vault.encrypt('секрет', 'one'));
+  assert.equal(vault.decrypt(encrypted, 'one'), 'секрет');
+  assert.throws(() => vault.decrypt(encrypted, 'two'));
+  for (const offset of [0, 12, 28]) {
+    const bytes = Buffer.from(encrypted, 'base64url');
+    bytes[offset] = bytes[offset]! ^ 1;
+    assert.throws(() => vault.decrypt(bytes.toString('base64url'), 'one'));
+  }
+});
+
+test('OAuth: только три scope, offline и PKCE S256', () => {
+  const query = new URL(googleAccess(config).url('state', 'verifier')).searchParams;
+  assert.equal(query.get('access_type'), 'offline');
+  assert.equal(query.get('response_type'), 'code');
+  assert.equal(query.get('code_challenge_method'), 'S256');
+  assert.equal(query.get('scope'), 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly');
+});
+
+test('state привязан к сессии, одноразовый и истекает за 10 минут', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100 });
+  const sessions = new Sessions(config.SESSION_SECRET);
+  const req = { headers: {} } as Request;
+  const res = { cookie(name: string, id: string) { req.headers.cookie = name + '=' + id; } } as Response;
+  const first = sessions.issue(req, res);
+  assert.equal(sessions.consume({ headers: {} } as Request, first.state), undefined);
+  assert.equal(sessions.consume(req, 'wrong'), undefined);
+  assert.equal(sessions.consume(req, first.state), first.verifier);
+  assert.equal(sessions.consume(req, first.state), undefined);
+  const second = sessions.issue(req, res);
+  t.mock.timers.tick(600000);
+  assert.equal(sessions.consume(req, second.state), undefined);
+});
+
+const data = (str: string) => Buffer.from(str).toString('base64url');
+test('синтетическое MIME: вложенные части, русский текст, пропуск файлов, HTML и charset', async () => {
+  const load = async () => { throw new Error('Файл не нужен'); };
+  const html = { mimeType: 'text/html', body: { data: data('<style>bad</style><p>Почта &amp; MAX</p>') } };
+  const plain = { mimeType: 'text/plain', body: { data: data('Привет 👋') } };
+  assert.equal(await readText({ mimeType: 'multipart/mixed', parts: [
+    { mimeType: 'text/plain', filename: 'file.txt', body: { attachmentId: 'file' } },
+    { mimeType: 'multipart/alternative', parts: [html, plain] },
+  ] }, load), 'Привет 👋');
+  assert.equal(await readText(html, load), 'Почта & MAX');
+  assert.equal(await readText({ mimeType: 'text/plain', headers: [{ name: 'Content-Type',
+    value: 'text/plain; charset=windows-1251' }], body: { attachmentId: 'text' } },
+    async () => Buffer.from([0xdf]).toString('base64url')), 'Я');
+  assert.equal(decodeHeader('=?utf-8?B?0KLQtdC80LA=?='), 'Тема');
+});
+
+test('HTTP и PostgreSQL с имитацией Google: изоляция, дедупликация, повторный вход и CSRF', {
+  skip: !process.env.TEST_DATABASE_URL,
+}, async () => {
+  const { db, pool } = connectDatabase(process.env.TEST_DATABASE_URL!);
+  const store = mailStore(db);
+  const prefix = crypto.randomUUID();
+  const owners = new Set<string>();
+  let revoked = '';
+  let expired = false;
+  const router = mailRouter(store, config, {
+    url: state => '/fixture?state=' + state,
+    async exchange(code) {
+      return { subject: prefix + code[0], email: code[0] + '@example.invalid',
+        refresh: code.length === 1 ? 'fixture-' + code : undefined };
+    },
+    async revoke(refresh) { revoked = refresh; return true; },
+    mailbox(refresh) {
+      const metadata = async (externalId: string) => ({
+        externalId, subject: 'Тест', sender: 'Тест', receivedAt: new Date().toISOString(),
+      });
+      return {
+        profile: async () => ({ email: 'test@example.invalid' }), metadata,
+        async list({ pageToken }) {
+          if (expired) throw { response: { status: 400, data: { error: 'invalid_grant' } } };
+          return { messages: [await metadata(refresh.slice(-1) + (pageToken ?? ''))], nextPageToken: 'next' };
+        },
+        async getPlainText() { return 'Синтетическое письмо'; },
+      };
+    },
+  });
+  await using server = createApp(undefined, router).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  async function call(path: string, cookie = '', headers: Record<string, string> = {}) {
+    const req = request({ host: '127.0.0.1', port, path, method: path.endsWith('disconnect') ? 'POST' : 'GET',
+      headers: { Host: 'localhost:3000', cookie, ...headers } });
+    req.end();
+    const [res] = await once(req, 'response');
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    return { status: res.statusCode, body, location: res.headers.location,
+      cookie: res.headers['set-cookie']?.[0]?.split(';')[0] };
+  }
+  async function login(code: string) {
+    const start = await call('/auth/google');
+    const callback = '/auth/google/callback?' + start.location.split('?')[1] + '&code=' + code;
+    assert.equal((await call(callback)).location, '/mail?error=state');
+    const result = await call(callback, start.cookie);
+    assert.equal(result.location, '/mail');
+    assert.notEqual(result.cookie, start.cookie);
+    assert.equal((await call(callback, start.cookie)).location, '/mail?error=state');
+    const owner = await store.connect(prefix + code[0], code[0] + '@example.invalid');
+    assert.ok(owner);
+    owners.add(owner.userId);
+    return { cookie: result.cookie, owner };
+  }
+  try {
+    for (const path of ['/api/account', '/api/messages', '/api/messages/a', '/auth/google/disconnect']) {
+      assert.equal((await call(path)).status, 401);
+    }
+    assert.equal((await call('/mail', '', { Host: 'example.invalid' })).status, 404);
+    const start = await call('/auth/google');
+    assert.equal((await call('/auth/google/callback?' + start.location.split('?')[1] +
+      '&error=access_denied', start.cookie)).location, '/mail?error=denied');
+    const a = await login('a');
+    const b = await login('b');
+    const again = await login('a-again');
+    assert.deepEqual(a.owner, again.owner);
+    assert.equal(await store.account({ ...a.owner, userId: b.owner.userId }), undefined);
+    for (const cookie of [a.cookie, again.cookie, b.cookie]) {
+      const page = await call('/api/messages', cookie);
+      assert.equal(page.status, 200);
+      assert.ok(!page.body.includes('fixture-'));
+    }
+    assert.equal((await db.select().from(messages).where(eq(messages.accountId, a.owner.accountId))).length, 1);
+    assert.equal((await call('/api/messages/a', b.cookie)).status, 404);
+    assert.equal((await call('/api/messages/a', a.cookie)).status, 200);
+    assert.equal((await call('/api/messages?accountId=' + a.owner.accountId, b.cookie)).status, 400);
+    assert.match((await call('/api/messages?pageToken=next', b.cookie)).body, /bnext/);
+    const path = '/auth/google/disconnect';
+    assert.equal((await call(path, a.cookie)).status, 403);
+    assert.equal((await call(path, a.cookie, { Origin: localOrigin, 'X-Mail-Action': 'disconnect' })).status, 200);
+    assert.equal(revoked, 'fixture-a');
+    assert.equal(await store.account(a.owner), undefined);
+    assert.equal((await call('/api/account', again.cookie)).status, 401);
+    assert.equal((await call('/api/account', b.cookie)).status, 200);
+    expired = true;
+    assert.equal((await call('/api/messages', b.cookie)).status, 401);
+    assert.equal((await call('/api/account', b.cookie)).status, 401);
+  } finally {
+    for (const id of owners) await db.delete(users).where(eq(users.id, id));
+    await pool.end();
+  }
+});
+
+test('googleapis с синтетическим HTTP: профиль, только метаданные для INBOX, тело по запросу', async () => {
+  const { gmail } = await import('googleapis/build/src/apis/gmail/index.js');
+  const { GmailProvider } = await import('../src/providers/gmail.js');
+  const calls: URL[] = [];
+  const api = gmail({ version: 'v1', fetchImplementation: async input => {
+    const url = new URL(input instanceof globalThis.Request ? input.url : String(input));
+    calls.push(url);
+    if (url.pathname.endsWith('/profile')) return Response.json({ emailAddress: 'test@example.invalid' });
+    if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'a' }], nextPageToken: 'two' });
+    if (url.searchParams.get('format') === 'metadata') return Response.json({
+      internalDate: '1660000000000', payload: { headers: [{ name: 'From', value: 'Тест' }] },
+    });
+    return Response.json({ payload: { mimeType: 'text/plain', body: { data: data('Здравствуйте') } } });
+  } });
+  const provider = new GmailProvider(api);
+  assert.equal((await provider.profile()).email, 'test@example.invalid');
+  const result = await provider.list({ pageToken: 'one' });
+  assert.equal(result.messages[0]?.subject, '(Без темы)');
+  assert.equal(result.messages[0]?.sender, 'Тест');
+  assert.equal(result.nextPageToken, 'two');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1]?.searchParams.get('maxResults'), '10');
+  assert.equal(calls[1]?.searchParams.get('labelIds'), 'INBOX');
+  assert.equal(calls[1]?.searchParams.get('pageToken'), 'one');
+  assert.deepEqual(calls[2]?.searchParams.getAll('metadataHeaders'), ['From', 'Subject']);
+  assert.equal(await provider.getPlainText('a'), 'Здравствуйте');
+  assert.equal(calls[3]?.searchParams.get('format'), 'full');
+});

@@ -44,9 +44,10 @@ test('PostgreSQL запрещает дубликаты и удаляет пис�
   const rollback = new Error('Тест завершён');
   try {
     await assert.rejects(db.transaction(async tx => {
-      await tx.insert(users).values({ maxId });
+      const [owner] = await tx.insert(users).values({ maxId }).returning();
+      assert.ok(owner);
       const [account] = await tx.insert(accounts).values({
-        maxId, provider: 'test', subject: 's', email: 'test@example.invalid', encryptedRefreshToken: 'fixture',
+        userId: owner.id, provider: 'test', subject: 's', email: 'test@example.invalid', encryptedRefreshToken: 'fixture',
       }).returning();
       assert.ok(account);
       const mail = { accountId: account.id, externalId: '1', sender: 'test', subject: 'test', receivedAt: new Date() };

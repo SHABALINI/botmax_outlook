@@ -45,7 +45,7 @@ test('Публичный порт отдаёт только демо и CSS', as
   const url = 'http://127.0.0.1:' + address.port;
   assert.ok((await (await fetch(url)).text()).includes(demoMail.subject));
   assert.equal((await fetch(url + '/demo.css')).status, 200);
-  for (const path of ['/.env', '/health', '/src/server.ts', '/auth/google/callback']) {
+  for (const path of ['/mail', '/api/account', '/api/messages', '/auth/google', '/.env', '/health', '/src/server.ts', '/auth/google/callback']) {
     assert.equal((await fetch(url + path)).status, 404);
   }
 });

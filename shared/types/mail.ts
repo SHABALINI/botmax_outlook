@@ -7,3 +7,8 @@ export interface MailMetadata {
   subject: string;
   receivedAt: string;
 }
+
+export type MailAccount = { email: string };
+export type MailPage = { messages: MailMetadata[]; nextPageToken?: string };
+export type MailDetail = MailMetadata & { text: string };
+export type MailError = { error: string };

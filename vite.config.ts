@@ -5,8 +5,8 @@ export default defineConfig({
   build: {
     outDir: 'public/assets',
     rollupOptions: {
-      input: 'frontend/main.ts',
-      output: { entryFileNames: 'app.js', assetFileNames: 'app[extname]' },
+      input: { app: 'frontend/main.ts', mail: 'frontend/mail.ts' },
+      output: { entryFileNames: '[name].js', assetFileNames: '[name][extname]' },
     },
   },
 });
