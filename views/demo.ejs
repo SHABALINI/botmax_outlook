@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= mail.subject %> · Демо</title>
+  <link rel="stylesheet" href="/demo.css">
+</head>
+<body>
+  <main>
+    <header><strong>Почта ВятГУ</strong><span>Демо</span></header>
+    <article>
+      <small><%= mail.category %></small>
+      <h1><%= mail.subject %></h1>
+      <address><b aria-hidden="true">КИ</b><div><strong><%= mail.sender %></strong><br><%= mail.email %></div></address>
+      <p>Здравствуйте!</p>
+      <p><%= mail.body %></p>
+    </article>
+    <footer>Тестовое письмо. Здесь нет данных из вашей почты.</footer>
+  </main>
+</body>
+</html>
