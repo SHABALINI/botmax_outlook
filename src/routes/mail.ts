@@ -6,6 +6,7 @@ import { categories, type MailAccount, type MailDetail } from '../../shared/type
 import type { mailStore } from '../database/mail.js';
 import type { MailProvider } from '../providers/mail-provider.js';
 import { configSchema, googleAccess, localOrigin } from '../auth/oauth.js';
+import type { maxSessions } from '../auth/max-sessions.js';
 import { Sessions, type Owner } from '../auth/sessions.js';
 import { tokenVault } from '../auth/tokens.js';
 
@@ -18,50 +19,55 @@ const correction = z.strictObject({ category: z.enum(categories).nullable() });
 const empty = z.strictObject({});
 
 export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<typeof configSchema>,
-  google: Access = googleAccess(config)) {
+  google: Access = googleAccess(config), mini?: ReturnType<typeof maxSessions>) {
   const router = Router();
   const links = store.links(config.SESSION_SECRET);
-  const sessions = new Sessions(config.SESSION_SECRET);
+  const sessions = mini ?? new Sessions(config.SESSION_SECRET);
   const vault = tokenVault(config.TOKEN_ENCRYPTION_KEY);
 
-  router.use((req, res, next) => {
-    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
-      'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' });
-    if (req.headers.host !== new URL(localOrigin).host || req.headers.forwarded || req.headers['x-forwarded-for']) {
-      return res.sendStatus(404);
-    }
-    next();
-  });
-  router.get('/mail', (_req, res) => res.render('mail', { mode: 'gmail' }));
-  router.get('/auth/google', (req, res) => {
-    if (sessions.owner(req)) return res.redirect('/mail');
-    const { state, verifier } = sessions.issue(req, res);
-    res.redirect(google.url(state, verifier));
-  });
-  router.get('/auth/google/callback', async (req, res) => {
-    const query = callback.safeParse(req.query);
-    if (!query.success) return res.redirect('/mail?error=state');
-    const { state, code, error } = query.data;
-    const verifier = sessions.consume(req, state);
-    if (!verifier) return res.redirect('/mail?error=state');
-    if (error || !code) return res.redirect('/mail?error=' + (error === 'access_denied' ? 'denied' : 'oauth'));
-    try {
-      const { subject, email, refresh } = await google.exchange(code, verifier);
-      const owner = await store.connect(subject, email, refresh ? vault.encrypt(refresh, subject) : undefined);
-      if (!owner) return res.redirect('/mail?error=refresh');
-      sessions.login(req, res, owner);
-      res.redirect('/mail');
-    } catch {
-      res.redirect('/mail?error=oauth');
-    }
-  });
+  if (sessions instanceof Sessions) {
+    router.use((req, res, next) => {
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' });
+      if (req.headers.host !== new URL(localOrigin).host || req.headers.forwarded ||
+          Object.keys(req.headers).some(key => key.startsWith('x-forwarded-'))) {
+        return res.sendStatus(404);
+      }
+      next();
+    });
+    router.get('/mail', (_req, res) => res.render('mail', { mode: 'gmail' }));
+    router.get('/auth/google', (req, res) => {
+      if (sessions.owner(req)) return res.redirect('/mail');
+      const { state, verifier } = sessions.issue(req, res);
+      res.redirect(google.url(state, verifier));
+    });
+    router.get('/auth/google/callback', async (req, res) => {
+      const query = callback.safeParse(req.query);
+      if (!query.success) return res.redirect('/mail?error=state');
+      const { state, code, error } = query.data;
+      const verifier = sessions.consume(req, state);
+      if (!verifier) return res.redirect('/mail?error=state');
+      if (error || !code) return res.redirect('/mail?error=' + (error === 'access_denied' ? 'denied' : 'oauth'));
+      try {
+        const { subject, email, refresh } = await google.exchange(code, verifier);
+        const owner = await store.connect(subject, email, refresh ? vault.encrypt(refresh, subject) : undefined);
+        if (!owner) return res.redirect('/mail?error=refresh');
+        sessions.login(req, res, owner);
+        res.redirect('/mail');
+      } catch {
+        res.redirect('/mail?error=oauth');
+      }
+    });
+  } else {
+    router.use(sessions.router);
+  }
 
   type Context = { owner: Owner; email: string; refresh(): string; mailbox(): MailProvider };
   const clients = new WeakMap<Owner, { encrypted: string; client: MailProvider }>();
   const authorized = (handler: (req: Request, res: Response, context: Context) => unknown): RequestHandler =>
     async (req, res) => {
-      const owner = sessions.owner(req);
+      const owner = await sessions.owner(req);
       const account = owner && await store.account(owner);
       if (!owner || !account) return res.status(401).json({ error: 'Подключите Gmail.' });
       const refresh = () => vault.decrypt(account.encryptedRefreshToken, account.subject);
@@ -78,7 +84,7 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
       } catch (error) {
         const response = (error as { response?: { status?: number; data?: { error?: string } } })?.response;
         if (response?.status === 401 || response?.data?.error === 'invalid_grant') await store.revoked(account);
-        if (error instanceof LinkError && error.status === 401) sessions.logout(res, owner.accountId);
+        if (error instanceof LinkError && error.status === 401 && sessions instanceof Sessions) sessions.logout(res, owner.accountId);
         throw error;
       }
     };
@@ -92,12 +98,14 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     if (!empty.safeParse(req.query).success) return res.sendStatus(400);
     const preferencesKey = createHmac('sha256', config.SESSION_SECRET)
       .update('preferences:' + owner.accountId).digest('base64url');
-    res.json({ email, ...await links.settings(owner), csrf: sessions.csrf(req), preferencesKey });
+    const settings = await links.settings(owner);
+    const { enabled, linkId, needsLogin } = settings;
+    res.json({ email, ...(mini ? { enabled, linkId, needsLogin } : settings), csrf: sessions.csrf(req), preferencesKey });
   }));
   const protectedAction: RequestHandler = (req, res, next) => {
     const csrf = sessions.csrf(req);
     if (!csrf) return res.status(401).json({ error: 'Подключите Gmail.' });
-    if (req.get('Origin') !== localOrigin || req.get('X-CSRF-Token') !== csrf ||
+    if (req.get('Origin') !== (mini?.origin ?? localOrigin) || req.get('X-CSRF-Token') !== csrf ||
       !empty.safeParse(req.query).success) {
       return res.status(403).json({ error: 'Запрос отклонён. Обновите страницу.' });
     }
@@ -107,7 +115,9 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     const input = action.safeParse(req.body);
     if (!input.success) return res.status(400).json({ error: 'Проверьте параметры запроса и формат кода.' });
     const data = input.data;
-    const csrf = sessions.csrf(req)!;
+    if (mini && data.action !== 'pause' && data.action !== 'resume') return res.sendStatus(403);
+    const csrf = sessions.csrf(req);
+    if (!csrf) throw new LinkError('Сессия истекла.', 401);
     if (data.action === 'preview') return res.json(await links.preview(owner, csrf, data.code));
     const cursor = async () => {
       const value = await mailbox().currentCursor();
@@ -119,16 +129,18 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     res.json({ ok: true });
   }));
 
-  router.post('/auth/google/disconnect', protectedAction, authorized(async (req, res, { owner, refresh }) => {
-    if (req.get('X-Mail-Action') !== 'disconnect') return res.sendStatus(403);
-    await store.remove(owner);
-    sessions.logout(res, owner.accountId);
-    let revoked = false;
-    try {
-      revoked = await google.revoke(refresh());
-    } catch { /* Локальные данные удалены даже при недоступности Google. */ }
-    res.json({ revoked });
-  }));
+  if (sessions instanceof Sessions) {
+    router.post('/auth/google/disconnect', protectedAction, authorized(async (req, res, { owner, refresh }) => {
+      if (req.get('X-Mail-Action') !== 'disconnect') return res.sendStatus(403);
+      await store.remove(owner);
+      sessions.logout(res, owner.accountId);
+      let revoked = false;
+      try {
+        revoked = await google.revoke(refresh());
+      } catch { /* Локальные данные удалены даже при недоступности Google. */ }
+      res.json({ revoked });
+    }));
+  }
 
   router.get('/api/account', authorized((req, res, { email }) => {
     if (!empty.safeParse(req.query).success) return res.status(400).json({ error: 'Лишние параметры.' });
@@ -139,7 +151,8 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     if (!query.success) return res.status(400).json({ error: 'Проверьте параметры страницы.' });
     const token = query.data.pageToken;
     const result = await mailbox().list(token ? { pageToken: token } : {});
-    const messages = await store.save(owner.accountId, result.messages);
+    if (mini) await mini.owner(req);
+    const messages = await store.save(owner, result.messages);
     res.json({ ...result, messages });
   }));
   // Избранное хранит только идентификаторы. Возвращаем метаданные из уже открытых страниц владельца.
@@ -156,6 +169,7 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
     const mail = await store.message(owner, input.data.id);
     if (!mail) return res.status(404).json({ error: 'Письмо не найдено.' });
     const text = await mailbox().getPlainText(mail.externalId);
+    if (mini) await mini.owner(req);
     res.json({ ...mail, text } satisfies MailDetail);
   }));
 
@@ -171,13 +185,15 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
 
   const errors: ErrorRequestHandler = (error, req, res, _next) => {
     if (error instanceof LinkError) return res.status(error.status).json({ error: error.message });
-    if (error?.type === 'entity.parse.failed' || error?.type === 'entity.too.large') {
+    if (error?.status === 400 || error?.status === 413 || error?.status === 415) {
       return res.status(400).json({ error: 'Некорректный запрос.' });
     }
     const status = error?.response?.status;
     if (status === 401 || error?.response?.data?.error === 'invalid_grant') {
-      const owner = sessions.owner(req);
-      if (owner) sessions.logout(res, owner.accountId);
+      if (sessions instanceof Sessions) {
+        const owner = sessions.owner(req);
+        if (owner) sessions.logout(res, owner.accountId);
+      }
       return res.status(401).json({ error: 'Доступ истёк или отозван. Подключите Gmail снова.' });
     }
     if (status === 403) return res.status(403).json({ error: 'Google ограничил доступ к почте.' });

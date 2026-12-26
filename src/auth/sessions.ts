@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 
-export type Owner = { userId: string; accountId: string };
+export type Owner = { userId: string; accountId: string; bindingId?: string };
 const random = () => randomBytes(32).toString('base64url');
 const cookie = 'mail_session';
 const minute = 60_000;

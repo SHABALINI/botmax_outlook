@@ -3,7 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { categoryFields } from '../services/classification.js';
 import type { Category, MailMetadata } from '../../shared/types/mail.js';
 import type { Owner } from '../auth/sessions.js';
-import { type Database, owned, disconnect, linkStore, pauseRevoked } from './links.js';
+import { type Database, LinkError, owned, disconnect, linkStore, pauseRevoked } from './links.js';
 import { users, accounts, messages } from './schema.js';
 
 export function mailStore(db: Database) {
@@ -16,7 +16,10 @@ export function mailStore(db: Database) {
           eq(accounts.provider, 'gmail'), eq(accounts.subject, subject),
         )).for('update');
         if (existing) {
-          await tx.update(accounts).set({ email, needsLogin: false, encryptedRefreshToken: encrypted ?? existing.encryptedRefreshToken })
+          // После отзыва и повторного OAuth прежняя сессия MAX не получает доступ обратно.
+          await tx.update(accounts).set({ email, needsLogin: false,
+            ...(existing.needsLogin && { bindingId: crypto.randomUUID() }),
+            encryptedRefreshToken: encrypted ?? existing.encryptedRefreshToken })
             .where(eq(accounts.id, existing.id));
           return { userId: existing.userId, accountId: existing.id };
         }
@@ -33,12 +36,14 @@ export function mailStore(db: Database) {
       const [row] = await db.select().from(accounts).where(owned(owner));
       return row;
     },
-    async save(accountId: string, items: MailMetadata[]) {
+    async save(target: string | Owner, items: MailMetadata[]) {
+      const accountId = typeof target === 'string' ? target : target.accountId;
       if (!items.length) return [];
       return db.transaction(async tx => {
         // Как в History, берём блокировку аккаунта до строк писем (включая проверку FK).
         const [account] = await tx.select({ id: accounts.id }).from(accounts)
-          .where(eq(accounts.id, accountId)).for('key share');
+          .where(typeof target === 'string' ? eq(accounts.id, accountId) : owned(target)).for('share');
+        if (!account && typeof target !== 'string') throw new LinkError('Связь с почтой изменилась.', 401);
         if (!account) throw new Error('Аккаунт отключён');
         return saveMessages(tx, accountId, items, 'list');
       });
@@ -56,10 +61,17 @@ export function mailStore(db: Database) {
       return (await this.saved(owner, [id]))[0];
     },
     async setCategory(owner: Owner, externalId: string, categoryOverride: Category | null) {
-      const [row] = await db.update(messages).set({ categoryOverride }).from(accounts)
-        .where(and(owned(owner), eq(messages.accountId, accounts.id), eq(messages.externalId, externalId)))
-        .returning({ externalId: messages.externalId, ...categoryColumns });
-      if (row) return { externalId: row.externalId, ...categoryFields(row) };
+      return db.transaction(async tx => {
+        if (owner.bindingId) {
+          // Не позволяем отвязке завершиться между проверкой связи и записью.
+          const [current] = await tx.select({ id: accounts.id }).from(accounts).where(owned(owner)).for('share');
+          if (!current) throw new LinkError('Связь с почтой изменилась.', 401);
+        }
+        const [row] = await tx.update(messages).set({ categoryOverride }).from(accounts)
+          .where(and(owned(owner), eq(messages.accountId, accounts.id), eq(messages.externalId, externalId)))
+          .returning({ externalId: messages.externalId, ...categoryColumns });
+        if (row) return { externalId: row.externalId, ...categoryFields(row) };
+      });
     },
     async remove(owner: Owner) {
       await disconnect(db, owner);

@@ -8,7 +8,9 @@ export type Database = ReturnType<typeof connectDatabase>['db'];
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export const owned = (owner: Owner) => and(eq(accounts.id, owner.accountId),
-  eq(accounts.userId, owner.userId), eq(accounts.provider, 'gmail'));
+  eq(accounts.userId, owner.userId), eq(accounts.provider, 'gmail'),
+  owner.bindingId ? and(eq(accounts.bindingId, owner.bindingId), isNotNull(accounts.linkId),
+    eq(accounts.needsLogin, false)) : undefined);
 
 export class LinkError extends Error {
   constructor(message = 'Состояние изменилось. Обновите страницу.', readonly status = 409) { super(message); }
@@ -51,7 +53,7 @@ async function clear(tx: Transaction, owner: Owner, maxId: string | null) {
   await tx.delete(requests).where(or(eq(requests.accountId, owner.accountId),
     maxId ? eq(requests.maxId, maxId) : undefined));
   await cancelPending(tx, owner.accountId);
-  await tx.update(accounts).set({ linkId: null, initializedAt: null, syncCursor: null, syncAfter: null,
+  await tx.update(accounts).set({ bindingId: randomUUID(), linkId: null, initializedAt: null, syncCursor: null, syncAfter: null,
     syncFailures: 0 }).where(owned(owner));
   await tx.update(users).set({ maxId: null, notificationsEnabled: false }).where(eq(users.id, owner.userId));
 }
@@ -129,7 +131,7 @@ export function linkStore(db: Database, secret: string) {
         if (taken) throw new LinkError('MAX уже привязан.');
         await tx.delete(requests).where(eq(requests.accountId, owner.accountId));
         await cancelPending(tx, owner.accountId);
-        await tx.update(accounts).set({ linkId: randomUUID(), initializedAt: new Date(), syncCursor: cursor,
+        await tx.update(accounts).set({ bindingId: randomUUID(), linkId: randomUUID(), initializedAt: new Date(), syncCursor: cursor,
           syncAfter: null, syncFailures: 0, needsLogin: false }).where(owned(owner));
         await tx.update(users).set({ maxId: row.maxId, notificationsEnabled: true }).where(eq(users.id, owner.userId));
       });

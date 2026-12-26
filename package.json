@@ -23,7 +23,7 @@
     "demo": "node --import tsx src/public-demo.ts",
     "tunnel": "node scripts/launch.mjs tunnel",
     "bot": "node scripts/launch.mjs bot",
-    "test:backend": "node --import tsx --test --test-concurrency=1 tests/classification.test.ts tests/mail.test.ts tests/sync.test.ts",
+    "test:backend": "node --import tsx --test --test-concurrency=1 tests/classification.test.ts tests/mail.test.ts tests/sync.test.ts tests/max-init-data.test.ts tests/max-api.test.ts",
     "db:migrate:test": "node --import tsx src/database/migrate.ts --test-db"
   },
   "dependencies": {

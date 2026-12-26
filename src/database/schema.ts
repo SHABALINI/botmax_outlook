@@ -17,6 +17,7 @@ export const accounts = pgTable('accounts', {
   email: text().notNull(),
   encryptedRefreshToken: text('encrypted_refresh_token').notNull(),
   linkId: uuid('link_id'),
+  bindingId: uuid('binding_id').defaultRandom().notNull(),
   attemptWindow: timestamp('attempt_window', { withTimezone: true }),
   attempts: integer().notNull().default(0),
   syncFailures: integer('sync_failures').notNull().default(0),
@@ -52,3 +53,9 @@ export const linkRequests = pgTable('link_requests', {
   accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
   confirmation: text().unique(),
 });
+
+// Только одноразовые отпечатки, без параметров запуска и идентификаторов MAX.
+export const maxLaunches = pgTable('max_launches', {
+  fingerprint: text().primaryKey(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, table => [index('max_launch_expiry_idx').on(table.expiresAt)]);
