@@ -5,6 +5,7 @@ import type { Database } from '../database/links.js';
 import { accounts, messages, users } from '../database/schema.js';
 import { categoryColumns } from '../database/message-categories.js';
 import { categoryFields, categoryNames } from './classification.js';
+import { mailButton } from '../bot/max.js';
 import { active } from './sync.js';
 
 type Notification = Pick<typeof messages.$inferSelect, 'sender' | 'subject' | 'receivedAt' | 'category' | 'categoryOverride'>;
@@ -28,10 +29,10 @@ export function notification(mail: Notification) {
   ].join('\n');
 }
 
-export function maxSender(bot: Bot): Send {
+export function maxSender(bot: Bot, miniUsername?: string): Send {
   return async (id, text) => {
     const message = await bot.api.sendMessageToUser(id, text, {
-      disable_link_preview: true, signal: AbortSignal.timeout(8000),
+      ...mailButton(miniUsername), disable_link_preview: true, signal: AbortSignal.timeout(8000),
     });
     if (!message?.body?.mid) throw new Error('Нет подтверждения MAX');
   };

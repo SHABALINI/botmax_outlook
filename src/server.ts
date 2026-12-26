@@ -2,7 +2,8 @@ import { configSchema } from './auth/oauth.js';
 import { mailStore } from './database/mail.js';
 import { mailRouter } from './routes/mail.js';
 import { z } from 'zod';
-import { createMiniApp, miniConfig } from './mini-app.js';
+import { configuredMini } from './auth/mini-config.js';
+import { createMiniApp } from './mini-app.js';
 import { createApp } from './app.js';
 import { connectDatabase } from './database/client.js';
 
@@ -17,10 +18,9 @@ const server = app.listen(port, '127.0.0.1', () => {
 });
 const servers = [server];
 if (process.env.MAX_MINI_ORIGIN) {
-  const mini = miniConfig.safeParse(process.env);
-  const demo = config.success && config.data.PUBLIC_BASE_URL;
-  if (database && config.success && mini.success && (!demo || mini.data.MAX_MINI_ORIGIN !== new URL(demo).origin)) {
-    const api = createMiniApp(database.db, config.data, mini.data);
+  const mini = config.success && configuredMini(process.env, config.data.PUBLIC_BASE_URL);
+  if (database && config.success && mini) {
+    const api = createMiniApp(database.db, config.data, mini);
     const listener = api.listen(3002, '127.0.0.1', error => {
       if (error) console.error('Порт API Mini App недоступен.');
       else console.log('API Mini App слушает loopback на порту 3002.');

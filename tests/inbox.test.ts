@@ -29,3 +29,19 @@ test('Счётчики и выборка используют одни и те �
   assert.equal(all.items.at(0)?.mail.externalId, rows.at(-1)?.externalId);
   assert.equal(profile.groups.reduce((total, g) => total + (all.counts.get(g.id) ?? 0), 0), rows.length);
 });
+
+test('Категория сервера приоритетна для почты MAX, локальные профили сохраняются', async () => {
+  const { withServerProfile } = await import('../frontend/inbox.js');
+  const initial = defaults();
+  const sample = sampleInbox()[2]!;
+  initial.profiles[0]!.overrides[sample.externalId] = 'dean';
+  const prefs = withServerProfile(initial);
+  assert.equal(prefs.active, 'server');
+  const mail = { ...sample, category: 'other' as const, automaticCategory: 'lms' as const, categorySource: 'manual' as const };
+  assert.equal(classify(prefs.profiles[0]!, mail).id, 'other');
+  assert.equal(classify(prefs.profiles[1]!, mail).id, 'dean');
+  prefs.active = 'study';
+  const again = withServerProfile(prefs);
+  assert.equal(again.active, 'study');
+  assert.equal(again.profiles.length, 4);
+});

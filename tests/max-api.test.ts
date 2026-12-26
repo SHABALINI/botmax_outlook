@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { request, type Server } from 'node:http';
-import { createMiniApp, miniConfig } from '../src/mini-app.js';
+import { miniConfig } from '../src/auth/mini-config.js';
+import { createMiniApp } from '../src/mini-app.js';
 import { createDemoApp } from '../src/public-demo.js';
 import { connectDatabase } from '../src/database/client.js';
 import { fakeBotToken, signLaunch } from './max-fixture.js';
@@ -32,7 +33,7 @@ function client(server: Server) {
     for await (const chunk of res) raw += chunk;
     const set = res.headers['set-cookie']?.[0] ?? '';
     const data = res.headers['content-type']?.includes('application/json') ? JSON.parse(raw) : {};
-    return { status: res.statusCode, cookie: set.split(';')[0] as string, set, data, headers: res.headers };
+    return { html: res.headers['content-type']?.includes('text/html') ? raw : '', status: res.statusCode, cookie: set.split(';')[0] as string, set, data, headers: res.headers };
   };
 }
 
@@ -161,6 +162,8 @@ test('Имитации Bridge и Gmail — два владельца, почта
   const one = await login(first);
   const two = await login(second);
   assert.equal((await call(account)).status, 401);
+  assert.equal((await call(account, { ...one, csrf: two.csrf })).status, 401);
+  assert.equal((await call(status, { ...one, csrf: two.csrf })).status, 401);
   assert.equal((await call(account, one)).data.email, 'a@example.invalid');
   assert.equal((await call(account, two)).data.email, 'b@example.invalid');
   assert.equal((await call(messages + '?maxId=x', one)).status, 400);
@@ -252,7 +255,14 @@ test('Имитация HTTPS-прокси — фильтрация заголо�
   assert.equal((await call(path, { headers: { Origin: 'https://fake.invalid' } })).status, 403);
   assert.equal((await call(path, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
   assert.equal((await call(path, { method: 'OPTIONS' })).status, 404);
-  for (const url of ['/', '/health', '/status', '/mail', '/auth/google', '/auth/google/callback',
+  const home = await call('/');
+  assert.equal(home.status, 200);
+  assert.match(home.html, /data-mode="max"/);
+  assert.ok(home.html.includes('https://st.max.ru/js/max-web-app.js'));
+  assert.ok(!home.html.includes('data-mode="demo"') && !home.html.includes(mini.MAX_BOT_TOKEN));
+  assert.ok(home.headers['content-security-policy'].includes('https://st.max.ru/js/max-web-app.js'));
+  assert.equal((await call('/', { headers: { Host: 'fake.invalid' } })).status, 404);
+  for (const url of ['/demo', '/health', '/status', '/mail', '/auth/google', '/auth/google/callback',
     '/.env', '/src/server.ts', '/package.json', '/assets/app.js', '/api/../health', '/api/messages%2Ftest']) {
     assert.equal((await call(url)).status, 404);
   }

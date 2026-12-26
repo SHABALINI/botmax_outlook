@@ -14,7 +14,10 @@ async function listen(check?: () => Promise<unknown>) {
 test('EJS, ресурсы Vite и /health без настроенной базы', async () => {
   const { server, url } = await listen();
   await using resource = server;
-  const page = await fetch(url);
+  const home = await fetch(url);
+  assert.equal(home.url, url + '/mail');
+  assert.doesNotMatch(await home.text(), /data-mode="demo"/);
+  const page = await fetch(url + '/demo');
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /data-mode="demo"/);

@@ -52,7 +52,8 @@ export function copy(name: string, secondary: string) {
 
 export const modal = byId<HTMLDialogElement>('modal');
 export const choices = byId('choices');
-const bridge = () => (window as Window & { WebApp?: {
+export const bridge = () => (window as Window & { WebApp?: {
+  initData?: string;
   BackButton?: { show(): void; hide(): void; onClick(cb: () => void): void };
   openLink(url: string): void;
 } }).WebApp;
@@ -65,7 +66,7 @@ export function openOutside(path: string) {
   else location.assign(path);
 }
 
-// Bridge отвечает за навигацию. Данные запуска не дают доступа к Gmail.
+// Проверка данных запуска выполняется сервером до загрузки почты.
 export function navigation(back: () => void, nested: () => boolean) {
   function sync() {
     const button = bridge()?.BackButton;

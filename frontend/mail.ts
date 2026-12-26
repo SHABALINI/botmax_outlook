@@ -1,8 +1,8 @@
 import './mail.css';
-import type { MailDetail, MailMetadata, MailPage } from '../shared/types/mail.js';
-import { accountControls, message, request, RequestError, type Settings } from './account.js';
-import { classify, dayStart, parseSender, preferences, select, type Filter, type Group, type Period, type Preferences } from './inbox.js';
-import { badge, chooseProfile, renderRules } from './profiles.js';
+import type { MailCategory, MailDetail, MailMetadata, MailPage } from '../shared/types/mail.js';
+import { accountControls, checkMax, endSession, mini, startMax, message, request, RequestError, type Settings } from './account.js';
+import { classify, dayStart, parseSender, preferences, select, withServerProfile, type Filter, type Group, type Period, type Preferences } from './inbox.js';
+import { chooseProfile, renderRules } from './profiles.js';
 import { byId, choices, confirmAction, copy, el, icon, modal, navigation, openOutside, showDialog, toast } from './ui.js';
 
 const mode = document.body.dataset.mode;
@@ -25,6 +25,7 @@ let cursor: string | undefined;
 let reading: MailMetadata | undefined;
 let detailRequest: AbortController | undefined;
 let busy = false;
+let ended = false;
 const profile = () => prefs.profiles.find(p => p.id === prefs.active)!;
 const alerts = () => demo ? prefs.demoAlerts : !!account?.enabled;
 const syncBack = navigation(back, () => !!reading || tab !== 'home');
@@ -36,6 +37,9 @@ function persist() {
 }
 
 function logout(notice: string, clear = false) {
+  if (ended) return;
+  ended = true;
+  endSession();
   detailRequest?.abort();
   modal.close();
   if (clear && key) {
@@ -43,15 +47,20 @@ function logout(notice: string, clear = false) {
   }
   for (const id of ['tabs', 'account-tools', 'inbox', 'settings', 'reader', 'error']) byId(id).hidden = true;
   for (const id of ['body', 'subject', 'sender', 'address', 'email', 'max-state', 'list', 'rules', 'categories',
-    'choices', 'head-avatar', 'settings-avatar', 'sender-avatar', 'profile-name', 'head-profile']) byId(id).replaceChildren();
+    'choices', 'sender-avatar', 'profile-name', 'head-profile']) byId(id).replaceChildren();
   rows = saved = [];
   account = reading = undefined;
+  cursor = undefined;
+  key = '';
+  byId('retry').onclick = byId('change').onclick = null;
+  byId('date').textContent = '';
+  byId('toast').hidden = true;
   tab = 'home';
   search.value = '';
   byId('guest').hidden = false;
   byId('guest-notice').textContent = notice;
   byId('login').hidden = mode !== 'gmail';
-  byId('login').onclick = () => openOutside('/auth/google');
+  if (!mini) byId('login').onclick = () => openOutside('/auth/google');
   syncBack();
 }
 
@@ -65,17 +74,15 @@ async function settings() {
 }
 
 function renderAccount() {
-  const current = profile();
-  for (const id of ['head-avatar', 'settings-avatar']) {
-    byId(id).replaceChildren(icon(current.id === 'study' ? 'education' : current.id));
-  }
-  byId('head-profile').textContent = byId('profile-name').textContent = current.name;
+  byId('head-profile').textContent = byId('profile-name').textContent = profile().name;
   byId('email').textContent = account?.email ?? 'Демо · Тестовые письма';
   byId('bell').classList.toggle('enabled', alerts());
+  byId('bell').classList.toggle('paused', !alerts() && (demo || !!account?.linkId && !account.needsLogin));
   byId('alert-state').textContent = demo ? (alerts() ? 'Включены · Демо' : 'На паузе · Демо') :
     account?.needsLogin ? 'Требуется вход в Gmail' : !account?.linkId ? 'Подключить по коду' :
       alerts() ? 'Включены' : 'На паузе';
-  byId('disconnect').hidden = demo;
+  byId('disconnect').hidden = demo || mini;
+  byId('sign-out').hidden = !mini;
   byId('connect').hidden = !demo;
   if (account && !account.preferencesKey) {
     byId('local-hint').textContent = 'В текущей версии сервера настройки и избранное действуют до перезагрузки страницы. Запустите обновлённый Express для сохранения.';
@@ -97,6 +104,7 @@ async function run(label: string, task: () => Promise<void>) {
   for (const id of ['more', 'reload']) (byId<HTMLButtonElement>(id)).disabled = true;
   try { await task(); }
   catch (e) {
+    if (ended) return;
     if (e instanceof RequestError && e.code === 401) return logout(e.message);
     error.hidden = false;
     error.querySelector('p')!.textContent = message(e);
@@ -115,6 +123,7 @@ async function load(more = false) {
   } else {
     const query = more && cursor ? '?' + new URLSearchParams({ pageToken: cursor }) : '';
     const page = await request<MailPage>('/api/messages' + query);
+    if (!more) saved = [];
     const combined = more ? [...rows, ...page.messages] : page.messages;
     rows = [...new Map(combined.map(m => [m.externalId, m])).values()];
     cursor = page.nextPageToken;
@@ -182,19 +191,20 @@ function row(mail: MailMetadata, category: Group) {
 function categories(counts: Map<string, number>) {
   const all = { id: 'all', name: 'Все письма', color: 'gray' };
   const groups = [all, ...profile().groups];
-  const grid = byId('categories');
-  grid.classList.toggle('extended', groups.length > 6);
-  grid.replaceChildren(...groups.map(group => {
+  const strip = byId('categories');
+  byId('manage').hidden = profile().id === 'server';
+  strip.replaceChildren(...groups.map((group, index) => {
     const button = el('button', 'category ' + group.color);
     button.setAttribute('aria-pressed', String(group.id === filter.group));
     const title = el('span', '', group.name);
     title.title = group.name;
-    button.append(icon(group.id === 'all' ? 'inbox' : group.id === 'meetings' ? 'events' : group.id),
-      el('b', '', String(counts.get(group.id) ?? 0)), title);
+    button.append(title, el('b', '', String(counts.get(group.id) ?? 0)));
     button.onclick = () => {
       filter.group = filter.group === group.id ? 'all' : group.id;
       renderList();
-      byId('categories').querySelectorAll('button')[groups.indexOf(group)]?.focus({ preventScroll: true });
+      const selected = strip.querySelectorAll('button')[index];
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     };
     return button;
   }));
@@ -264,20 +274,48 @@ function render() {
 
 function renderCategory(mail: MailMetadata) {
   const group = classify(profile(), mail);
+  const server = profile().id === 'server';
   const button = byId('change');
   button.className = 'pill ' + group.color;
   button.querySelector('span')!.textContent = group.name;
+  button.title = 'Изменить категорию · ' + group.name;
   byId('sender-avatar').className = 'avatar ' + group.color;
   button.onclick = () => {
     showDialog('Категория письма');
     const current = profile();
-    const override = current.overrides[mail.externalId];
+    const override = server ? (mail.categorySource === 'manual' ? mail.category : undefined) : current.overrides[mail.externalId];
+    if (server) choices.append(el('p', 'hint', 'Изменение сохранится для этого письма в приложении и боте.'));
     for (const item of [undefined, ...current.groups]) {
       const option = el('button', 'setting choice');
-      if (item) option.append(badge(item.id, item.color));
       option.append(el('strong', '', item?.name ?? 'Определять автоматически'));
       if (item?.id === override) option.append(icon('check'));
-      option.onclick = () => {
+      option.onclick = async () => {
+        if (server) {
+          if (!account || busy) return;
+          busy = true;
+          const buttons = choices.querySelectorAll('button');
+          buttons.forEach(b => b.disabled = true);
+          try {
+            const result = await request<MailCategory>('/api/messages/' + encodeURIComponent(mail.externalId) +
+              '/category', account.csrf, { category: item?.id ?? null }, undefined, 'PATCH');
+            applyCategory(mail, result);
+            if (choices.contains(option)) modal.close();
+            if (!reading) renderList();
+            toast(item ? 'Категория сохранена' : 'Автоматическая категория восстановлена');
+          } catch (e) {
+            if (ended) return;
+            if (e instanceof RequestError && e.code === 401) return logout(e.message);
+            const error = byId('modal-error');
+            if (modal.open && choices.contains(option)) {
+              error.textContent = message(e);
+              error.hidden = false;
+            } else toast(message(e));
+          } finally {
+            busy = false;
+            buttons.forEach(b => b.disabled = false);
+          }
+          return;
+        }
         if (item) current.overrides[mail.externalId] = item.id;
         else delete current.overrides[mail.externalId];
         persist();
@@ -290,24 +328,40 @@ function renderCategory(mail: MailMetadata) {
   };
 }
 
+function applyCategory(mail: MailMetadata, result: Partial<MailCategory>) {
+  const { category, automaticCategory, categorySource } = result;
+  if (!category || !automaticCategory || !categorySource) return;
+  for (const item of [mail, ...rows, ...saved]) {
+    if (item.externalId === mail.externalId) Object.assign(item, { category, automaticCategory, categorySource });
+  }
+  if (reading === mail) renderCategory(mail);
+}
+
 async function loadDetail(mail: MailMetadata) {
   detailRequest?.abort();
   detailRequest = new AbortController();
   const { signal } = detailRequest;
   const body = byId('body');
+  const change = byId<HTMLButtonElement>('change');
+  change.disabled = true;
   body.textContent = 'Открываем письмо…';
   error.hidden = true;
   try {
     const detail = await request<MailDetail>('/api/messages/' + encodeURIComponent(mail.externalId),
       undefined, undefined, signal);
-    if (!signal.aborted) body.textContent = detail.text || 'В письме нет текста.';
+    if (signal.aborted) return;
+    applyCategory(mail, detail);
+    body.textContent = detail.text || 'В письме нет текста.';
   } catch (e) {
     if (signal.aborted) return;
+    if (ended) return;
     if (e instanceof RequestError && e.code === 401) return logout(e.message);
     body.textContent = '';
     error.hidden = false;
     error.querySelector('p')!.textContent = message(e);
     byId('retry').onclick = () => loadDetail(mail);
+  } finally {
+    if (!signal.aborted) change.disabled = false;
   }
 }
 
@@ -422,10 +476,24 @@ const errors: Record<string, string> = {
   refresh: 'Google не предоставил постоянный доступ. Повторите вход с подтверждением разрешений.',
 };
 const reason = new URLSearchParams(location.search).get('error');
-if (reason && !demo) history.replaceState(null, '', '/mail');
-void run('Загружаем почту…', async () => {
+if (reason && mode === 'gmail') history.replaceState(null, '', '/mail');
+async function checkSession() {
+  if (!mini || !account || ended || document.hidden) return;
+  try { await checkMax(); }
+  catch (e) {
+    if (e instanceof RequestError && e.code === 401) logout(e.message);
+  }
+}
+if (mini) {
+  document.addEventListener('visibilitychange', checkSession);
+  window.setInterval(checkSession, 60000);
+}
+void run(mini ? 'Входим через MAX…' : 'Загружаем почту…', async () => {
   if (mode === 'unconfigured') return logout('На этом сервере Gmail не настроен.');
-  if (!demo) {
+  if (mini) {
+    await startMax();
+    await settings();
+  } else if (!demo) {
     try { await settings(); }
     catch (e) {
       if (e instanceof RequestError && e.code === 401) return logout(
@@ -436,6 +504,7 @@ void run('Загружаем почту…', async () => {
   const suffix = demo ? 'demo' : account?.preferencesKey;
   key = suffix ? 'assistant.v1.' + suffix : '';
   prefs = preferences(key, demo);
+  if (!demo) prefs = withServerProfile(prefs);
   await load();
   render();
 });

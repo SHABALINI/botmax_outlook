@@ -8,6 +8,7 @@
   <title>Ассистент · Почта ВятГУ<%= pageMode === 'demo' ? ' · Демо' : '' %></title>
   <link rel="stylesheet" href="/assets/mail.css">
   <link rel="icon" type="image/svg+xml" href="/assets/mark.svg">
+  <% if (pageMode === 'max') { %><script src="https://st.max.ru/js/max-web-app.js"></script><% } %>
   <script type="module" src="/assets/mail.js"></script>
 </head>
 <body data-mode="<%= pageMode %>">
@@ -26,7 +27,7 @@
       <div id="account-tools" hidden>
         <button class="icon-btn" id="bell" aria-label="Уведомления в MAX" title="Уведомления в MAX"><i data-icon="bell"></i></button>
         <button class="profile-select" id="choose-profile" aria-label="Выбрать профиль">
-          <span id="head-avatar" class="avatar"></span><span id="head-profile"></span><i data-icon="down"></i>
+          <span id="head-profile"></span><i data-icon="down"></i>
         </button>
       </div>
     </div>
@@ -36,11 +37,11 @@
     <p id="status" role="status">Загружаем почту…</p>
     <section id="guest" class="panel compact" hidden>
       <div class="hero-art"><i data-icon="inbox"></i></div>
-      <h1>Подключите почту</h1>
+      <h1><%= pageMode === 'max' ? 'Почта в MAX' : 'Подключите почту' %></h1>
       <p>Соберите учебные письма по категориям и получайте уведомления в MAX.</p>
       <p id="guest-notice" role="status"></p>
-      <button class="primary" id="login"><i data-icon="google"></i>Подключить Gmail</button>
-      <a href="/">Попробовать на тестовых письмах</a>
+      <button class="primary" id="login" hidden><i data-icon="google"></i>Подключить Gmail</button>
+
       <p class="hint">Только чтение. Ассистент не меняет письма и не отмечает их прочитанными в Gmail.</p>
     </section>
     <div id="inbox" hidden>
@@ -80,13 +81,13 @@
       <h1>Настройки</h1>
       <section class="panel">
         <button id="profile" class="setting">
-          <span class="avatar" id="settings-avatar"></span>
           <span class="copy"><strong id="profile-name"></strong><span id="email"></span></span><i data-icon="down"></i>
         </button>
         <button class="setting" id="alerts">
           <i data-icon="bell"></i><span class="copy"><strong>Уведомления в MAX</strong><span id="alert-state"></span></span><i data-icon="right"></i>
         </button>
         <a class="setting" id="connect" href="/mail" hidden><i data-icon="mail"></i>Подключить Gmail<i data-icon="right"></i></a>
+        <button id="sign-out" class="setting" hidden><i data-icon="unlink"></i>Выйти из приложения</button>
         <button id="disconnect" class="setting danger-text" hidden><i data-icon="unlink"></i>Отключить почту</button>
       </section>
       <div class="section-top" id="manage-title">
@@ -150,7 +151,7 @@
         <button class="primary">Проверить код</button>
       </form>
       <div id="max-confirm" hidden>
-        <p>Сверьте ID с сообщением бота. Получатель увидит отправителя, тему и время каждого нового письма, даже когда приложение закрыто.</p>
+        <p>Сверьте ID с личным сообщением бота. Этот пользователь сможет читать вашу почту и менять категории в Mini App. В чат будут приходить отправитель, тема, категория и время новых писем.</p>
         <button class="primary" id="max-accept">Подтвердить и включить</button>
         <button class="soft" id="max-cancel">Отмена</button>
       </div>

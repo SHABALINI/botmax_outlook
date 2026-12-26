@@ -1,12 +1,6 @@
 import { categories, type Category } from '../../shared/types/mail.js';
 
-export const categoryNames = {
-  dean: 'Деканат и приказы',
-  education: 'Учёба и лабы',
-  events: 'Мероприятия',
-  lms: 'Уведомления LMS',
-  other: 'Прочее',
-} as const satisfies Record<Category, string>;
+export { categoryNames } from '../../shared/types/mail.js';
 
 // * разрешает окончание последнего слова. Адреса и домены не являются списком доверенных отправителей.
 export const rules = {

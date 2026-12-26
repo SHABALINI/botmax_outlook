@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import express from 'express';
-import { z } from 'zod';
+import type { z } from 'zod';
+import type { miniConfig } from './auth/mini-config.js';
 import type { configSchema } from './auth/oauth.js';
 import { maxSessions } from './auth/max-sessions.js';
 import type { Database } from './database/links.js';
@@ -9,13 +10,8 @@ import { mailStore } from './database/mail.js';
 import { maxAuthStore } from './database/max-auth.js';
 import { mailRouter } from './routes/mail.js';
 
-export const miniConfig = z.object({
-  MAX_MINI_ORIGIN: z.url({ protocol: /^https$/, hostname: z.regexes.domain }).max(1024)
-    .refine(value => URL.canParse(value) && new URL(value).origin === value && !new URL(value).port),
-  MAX_MINI_PROXY_SECRET: z.string().regex(/^[a-f0-9]{64}$/i),
-  MAX_BOT_TOKEN: z.string().trim().min(1),
-});
-
+const assets = new Set(['mail.js', 'mail.css', 'mark.svg', 'manrope-cyrillic-wght-normal.woff2',
+  'manrope-latin-wght-normal.woff2']);
 const routes = {
   GET: /^\/api\/(?:auth\/status|account|max|messages(?:\/[a-zA-Z0-9_-]{1,128})?)$/,
   POST: /^\/api\/(?:auth\/(?:max|logout)|max|messages\/saved)$/,
@@ -26,6 +22,8 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
   google?: Parameters<typeof mailRouter>[2]) {
   const app = express();
   const secret = Buffer.from(mini.MAX_MINI_PROXY_SECRET);
+  const host = new URL(mini.MAX_MINI_ORIGIN).host;
+  app.set('view engine', 'ejs');
   app.disable('x-powered-by');
   app.disable('etag');
   app.set('trust proxy', (ip: string, hop: number) => hop === 0 && ip === '127.0.0.1');
@@ -45,6 +43,16 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
         !isIP(req.get('X-Forwarded-For') ?? '') || req.headersDistinct.host?.length !== 1) {
       return res.sendStatus(404);
     }
+    if (req.headers.host !== host || !req.url.startsWith('/')) return res.sendStatus(404);
+    if (req.method === 'GET' && req.path === '/') {
+      res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://st.max.ru/js/max-web-app.js; " +
+        "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'");
+      return res.render('mail', { mode: 'max' });
+    }
+    if (req.method === 'GET' && req.path.startsWith('/assets/') && assets.has(req.path.slice(8))) {
+      return res.sendFile(req.path.slice(8), { root: 'public/assets', cacheControl: false },
+        error => { if (error && !res.headersSent) res.sendStatus(404); });
+    }
     const method = req.method;
     if ((method !== 'GET' && method !== 'POST' && method !== 'PATCH') || !routes[method].test(req.path) ||
         !req.url.startsWith('/api/')) return res.sendStatus(404);
@@ -54,5 +62,9 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
   const sessions = maxSessions(maxAuthStore(db), mini.MAX_BOT_TOKEN, mini.MAX_MINI_ORIGIN);
   app.use(mailRouter(mailStore(db), config, google, sessions));
   app.use((_req, res) => res.sendStatus(404));
+  const errors: express.ErrorRequestHandler = (_error, _req, res, _next) => {
+    if (!res.headersSent) res.sendStatus(503);
+  };
+  app.use(errors);
   return app;
 }

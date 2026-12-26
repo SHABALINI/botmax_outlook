@@ -1,4 +1,4 @@
-import type { MailMetadata } from '../shared/types/mail.js';
+import { categoryNames, type MailMetadata } from '../shared/types/mail.js';
 
 export const colors = { blue: 'Голубой', green: 'Зелёный', orange: 'Оранжевый', purple: 'Фиолетовый',
   pink: 'Розовый', gray: 'Серый' };
@@ -40,6 +40,17 @@ export function defaults(): Preferences {
   };
 }
 
+// Сохраняем старые пользовательские правила отдельно. Список сервера не настраивается в браузере.
+export function withServerProfile(prefs: Preferences): Preferences {
+  const groups = defaults().profiles[0]!.groups.map(item => ({
+    ...item, words: [], name: categoryNames[item.id as keyof typeof categoryNames],
+  }));
+  const server = { id: 'server', name: 'Почта MAX', groups, overrides: {} };
+  const local = prefs.profiles.filter(p => p.id !== server.id);
+  return { ...prefs, profiles: [server, ...local],
+    active: local.length === prefs.profiles.length ? server.id : prefs.active };
+}
+
 export function preferences(key: string, demo: boolean): Preferences {
   if (!key) return defaults();
   try {
@@ -57,6 +68,9 @@ export function preferences(key: string, demo: boolean): Preferences {
 export const normalize = (text: string) => text.trim().toLowerCase().replaceAll('ё', 'е');
 
 export function classify(profile: Profile, mail: MailMetadata) {
+  if (profile.id === 'server') {
+    return profile.groups.find(g => g.id === mail.category) ?? profile.groups.find(g => g.id === 'other')!;
+  }
   const override = profile.overrides[mail.externalId];
   const manual = profile.groups.find(g => g.id === override);
   if (manual) return manual;

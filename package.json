@@ -22,8 +22,10 @@
     "db:local:status": "node scripts/postgres.mjs status",
     "demo": "node --import tsx src/public-demo.ts",
     "tunnel": "node scripts/launch.mjs tunnel",
+    "https": "node --env-file=.env dist/src/https.js",
+    "https:check": "node --env-file-if-exists=.env dist/src/https-check.js",
     "bot": "node scripts/launch.mjs bot",
-    "test:backend": "node --import tsx --test --test-concurrency=1 tests/classification.test.ts tests/mail.test.ts tests/sync.test.ts tests/max-init-data.test.ts tests/max-api.test.ts",
+    "test:backend": "node --import tsx --test --test-concurrency=1 tests/classification.test.ts tests/mail.test.ts tests/sync.test.ts tests/max-init-data.test.ts tests/max-api.test.ts tests/https.test.ts",
     "db:migrate:test": "node --import tsx src/database/migrate.ts --test-db"
   },
   "dependencies": {

@@ -77,3 +77,11 @@ test('MAX SDK с имитацией: только dialog, идентичност
   assert.deepEqual(calls, ['123', '123', '123']);
   assert.equal(replies, 3);
 });
+
+test('Имитация MAX — кнопка почты запускает Mini App только при настроенном боте', async () => {
+  const { mailButton } = await import('../src/bot/max.js');
+  assert.deepEqual(mailButton(), {});
+  const keyboard = mailButton('fixture_bot').attachments?.[0];
+  const button = keyboard?.payload.buttons[0]?.[0];
+  assert.ok(button?.type === 'open_app' && button.web_app === 'fixture_bot');
+});

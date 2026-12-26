@@ -45,6 +45,9 @@ export function maxSessions(store: Store, token: string, origin: string) {
     const entry = read(req);
     if (!entry) throw expired();
     const { session, key } = entry;
+    // При смене общей cookie соседняя вкладка не должна получить почту нового пользователя.
+    const expected = req.get('X-CSRF-Token');
+    if (req.method === 'GET' && expected !== undefined && expected !== session.csrf) throw expired();
     const owner = session.owner;
     const binding = await store.binding(session.maxId);
     if (read(req)?.session !== session || binding?.bindingId !== owner?.bindingId ||

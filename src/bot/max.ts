@@ -2,16 +2,27 @@ import { LinkError, type linkStore } from '../database/links.js';
 import { Bot, Keyboard, type Context } from '@maxhub/max-bot-api-client-ts';
 import { demoMail } from '../demo.js';
 
-const welcome = [
-  'Привет! 👋 Я почтовый бот для студентов ВятГУ.',
-  'Отправь /demo, чтобы увидеть пример уведомления о новом письме.',
-  'В личном диалоге /connect привязывает Gmail, /status проверяет уведомления, /unlink отключает их и снимает привязку.',
-].join('\n\n');
+export function mailButton(username?: string) {
+  if (!username) return {};
+  return { attachments: [Keyboard.inlineKeyboard([[Keyboard.button.openApp('Открыть почту', username)]])] };
+}
 
-export function registerDemo(bot: Bot, demoUrl?: string) {
-  const greet = (ctx: Context) => ctx.reply(welcome);
+export function registerDemo(bot: Bot, demoUrl?: string, miniUsername?: string) {
+  const welcome = [
+    'Привет! Я почтовый ассистент ВятГУ.',
+    miniUsername ? 'Нажмите «Открыть почту», чтобы посмотреть письма и категории.' :
+      'Откройте http://localhost:3000/mail в обычном браузере на компьютере с сервером.',
+    '/connect — подключить Gmail в личном чате. Подтверждайте только свой запрос.',
+    '/status — проверить связь и уведомления.',
+    '/mail — открыть почту.',
+    '/unlink — отключить уведомления и отвязать MAX.',
+  ].join('\n\n');
+  const greet = (ctx: Context) => ctx.reply(welcome, { disable_link_preview: true, ...mailButton(miniUsername) });
   bot.on('bot_started', greet);
   bot.command('start', greet);
+  bot.command('mail', ctx => {
+    if (ctx.message.recipient.chat_type === 'dialog') return greet(ctx);
+  });
   bot.command('demo', ctx => {
     const text = [
       '📨 Новое письмо · ДЕМО',

@@ -1,26 +1,66 @@
 import type { MailError } from '../shared/types/mail.js';
-import { byId, confirmAction, modal, showDialog, toast } from './ui.js';
+import { bridge, byId, confirmAction, modal, showDialog, toast } from './ui.js';
 
-export type Settings = { email: string; csrf: string; preferencesKey: string; maxId: string | null;
+export type Settings = { email: string; csrf: string; preferencesKey: string; maxId?: string | null;
   linkId: string | null; enabled: boolean; needsLogin: boolean };
 export class RequestError extends Error {
   constructor(readonly code: number, message: string) { super(message); }
 }
 
-export async function request<T>(path: string, csrf?: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const timeout = AbortSignal.timeout(45000);
+export const mini = document.body.dataset.mode === 'max';
+const session = new AbortController();
+let sessionCsrf: string | undefined;
+
+export function endSession() {
+  sessionCsrf = undefined;
+  session.abort();
+}
+
+export async function request<T>(path: string, csrf?: string, body?: object, signal?: AbortSignal,
+  method = csrf || body ? 'POST' : 'GET'): Promise<T> {
+  const token = csrf ?? sessionCsrf;
   const response = await fetch(path, {
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    ...(csrf && { method: 'POST', headers: {
-      'X-CSRF-Token': csrf,
-      ...(body ? { 'Content-Type': 'application/json' } : { 'X-Mail-Action': 'disconnect' }),
-    }, ...(body && { body: JSON.stringify(body) }) }),
+    method, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.any([session.signal, AbortSignal.timeout(45000), ...(signal ? [signal] : [])]),
+    headers: {
+      ...(token && { 'X-CSRF-Token': token }),
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...(path === '/auth/google/disconnect' && { 'X-Mail-Action': 'disconnect' }),
+    },
+    ...(body && { body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const data: MailError | null = await response.json().catch(() => null);
     throw new RequestError(response.status, data?.error || 'Не удалось выполнить запрос. Обновите страницу.');
   }
-  return response.json();
+  const data = await response.json();
+  session.signal.throwIfAborted();
+  if (path === '/api/max' && method === 'GET' && !mini) sessionCsrf ??= data.csrf;
+  return data;
+}
+
+type MaxStatus = { authenticated: boolean; csrf: string; gmailConnected: boolean; needsLogin: boolean };
+
+export async function checkMax() {
+  const state = await request<MaxStatus>('/api/auth/status');
+  if (!state.authenticated || !sessionCsrf || state.csrf !== sessionCsrf) {
+    throw new RequestError(401, 'Сессия изменилась. Заново откройте приложение в MAX.');
+  }
+  if (!state.gmailConnected) throw new RequestError(401,
+    'Отправьте /connect боту в личном чате. На компьютере с сервером откройте http://localhost:3000/mail во внешнем браузере, войдите в Gmail и введите код в разделе уведомлений. Затем откройте приложение заново.');
+  if (state.needsLogin) throw new RequestError(401,
+    'Снова войдите в Gmail на компьютере через http://localhost:3000/mail и откройте приложение заново.');
+}
+
+export async function startMax() {
+  const initData = bridge()?.initData;
+  if (!initData) throw new RequestError(401, 'Откройте приложение из чата с ботом в MAX.');
+  if (!sessionCsrf) {
+    const state = await request<MaxStatus>('/api/auth/max', undefined, { initData });
+    if (!state.authenticated || !state.csrf) throw new RequestError(401, 'Не удалось войти через MAX.');
+    sessionCsrf = state.csrf;
+  }
+  await checkMax();
 }
 
 export function message(error: unknown) {
@@ -66,10 +106,10 @@ export function accountControls(options: {
   function render() {
     const account = options.account();
     showDialog('Уведомления в MAX', 'max');
-    entry.hidden = !account || !!account.linkId;
+    entry.hidden = mini || !account || !!account.linkId;
     byId('max-actions').hidden = !!account && !account.linkId;
     byId('max-confirm').hidden = true;
-    byId('max-unlink').hidden = !account;
+    byId('max-unlink').hidden = mini || !account;
     toggle.setAttribute('aria-checked', String(options.alerts()));
     code.value = '';
     if (!account) {
@@ -77,7 +117,7 @@ export function accountControls(options: {
     } else if (!account.linkId) {
       state.textContent = account.email;
     } else {
-      state.textContent = account.email + ' · ID MAX ' + account.maxId + '. ' +
+      state.textContent = account.email + (mini ? '. ' : ' · ID MAX ' + account.maxId + '. ') +
         (account.needsLogin ? 'Войдите в Gmail повторно.' : account.enabled ? 'Уведомления включены.' :
           'На паузе. Пропущенные письма отправляться не будут.');
     }
@@ -122,8 +162,8 @@ export function accountControls(options: {
       options.toggleDemo();
       toggle.setAttribute('aria-checked', String(options.alerts()));
     } else if (account.enabled) update('pause');
-    else confirmAction('Включить уведомления?', 'Отправлять тему, отправителя и время новых писем на ID MAX ' +
-      account.maxId + '?', 'Включить', () => update('resume'));
+    else confirmAction('Включить уведомления?', 'Отправлять тему, отправителя, категорию и время новых писем ' +
+      (mini ? 'в личный чат с ботом?' : 'на ID MAX ' + account.maxId + '?'), 'Включить', () => update('resume'));
   };
   byId('max-unlink').onclick = () => confirmAction('Отвязать MAX?',
     'Очередь уведомлений будет удалена. Подключение Gmail сохранится.', 'Отвязать', () => update('unlink'), true);
@@ -132,6 +172,14 @@ export function accountControls(options: {
     if (options.account()) void change(async () => { await options.reload(); render(); });
     else render();
   };
+  if (mini) {
+    byId('sign-out').onclick = () => confirmAction('Выйти из приложения?',
+      'Почта останется подключена. Настройки уведомлений сохранятся.', 'Выйти', () => change(async () => {
+        await request('/api/auth/logout', options.account()!.csrf, {});
+        options.logout('Вы вышли. Для входа заново откройте приложение из MAX.');
+      }));
+    return;
+  }
   byId('disconnect').onclick = () => confirmAction('Отключить почту?',
     'Удалим локальные данные почты, отвяжем MAX и запросим отзыв доступа у Google. Письма в Gmail останутся.',
     'Отключить почту', () => change(async () => {

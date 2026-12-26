@@ -15,14 +15,16 @@ function launch(command, args, env = process.env) {
 }
 
 switch (process.argv[2]) {
-  case 'bot':
+  case 'bot': {
+    const mini = process.argv.includes('--mini');
     // Node читает дополнительные CA при старте процесса, до загрузки .env.
-    launch(process.execPath, ['--env-file=.env', '--import', 'tsx', 'src/bot/run.ts'], {
+    launch(process.execPath, ['--env-file=.env', '--import', 'tsx', 'src/bot/run.ts', ...(mini ? ['--mini'] : [])], {
       ...process.env,
-      ...(process.argv.includes('--no-demo-link') && { PUBLIC_BASE_URL: '' }),
+      ...((mini || process.argv.includes('--no-demo-link')) && { PUBLIC_BASE_URL: '' }),
       NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS || resolve('data/max-root.crt'),
     });
     break;
+  }
   case 'tunnel':
     mkdirSync('data', { recursive: true });
     launch('ssh', ['-F', 'none', '-T', '-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',

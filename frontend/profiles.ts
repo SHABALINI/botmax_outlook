@@ -1,14 +1,6 @@
 import { colors, normalize, removeGroup, type Color, type Group, type Preferences, type Profile } from './inbox.js';
 import { byId, choices, confirmAction, copy, el, icon, modal, showDialog, toast } from './ui.js';
 
-const symbols: Record<string, string> = { study: 'education', meetings: 'events', updates: 'bell' };
-
-export function badge(id: string, color: Color) {
-  const box = el('span', 'badge ' + color);
-  box.append(icon(symbols[id] ?? id));
-  return box;
-}
-
 const editor = byId<HTMLFormElement>('editor');
 const field = (name: string) => editor.elements.namedItem(name) as HTMLInputElement;
 for (const [value, name] of Object.entries(colors)) {
@@ -66,12 +58,22 @@ function edit(profile: Profile, save: () => void, item?: Group) {
 }
 
 export function renderRules(profile: Profile, save: () => void) {
-  byId('add').onclick = () => edit(profile, save);
+  const server = profile.id === 'server';
+  byId('add').hidden = server;
+  byId('local-hint').textContent = server
+    ? 'Категории общие с ботом. Откройте письмо, чтобы исправить категорию или вернуть автоматический выбор. Метки Gmail не меняются.'
+    : 'В этом профиле правила и исправления хранятся только на устройстве и не влияют на уведомления бота.';
+  byId('add').onclick = server ? null : () => edit(profile, save);
   byId('rules').replaceChildren(...profile.groups.map(item => {
+    if (server) {
+      const row = el('div', 'setting rule');
+      row.append(copy(item.name, item.description));
+      return row;
+    }
     const button = el('button', 'setting rule');
     const info = copy(item.name, item.description);
     if (item.words.length) info.append(el('small', '', item.words.join(', ')));
-    button.append(badge(item.id, item.color), info, icon('edit'));
+    button.append(info, icon('edit'));
     button.onclick = () => edit(profile, save, item);
     return button;
   }));
@@ -80,10 +82,13 @@ export function renderRules(profile: Profile, save: () => void) {
 export function chooseProfile(prefs: Preferences, save: () => void, email?: string) {
   showDialog('Выбрать профиль');
   if (email) choices.append(el('strong', '', email));
-  choices.append(el('p', 'hint', 'У каждого профиля свои категории и правила для одного почтового ящика.'));
-  for (const p of prefs.profiles) {
+  choices.append(el('p', 'hint', email
+    ? '«Почта MAX» использует категории бота. Другие профили меняют только отображение писем на устройстве.'
+    : 'У каждого профиля свои категории и правила для одного почтового ящика.'));
+  for (const [index, p] of prefs.profiles.entries()) {
     const button = el('button', 'setting choice');
-    button.append(badge(p.id, p.id === 'study' ? 'blue' : p.id === 'work' ? 'green' : 'purple'),
+    const color = p.id === 'server' ? 'orange' : p.id === 'study' ? 'blue' : p.id === 'work' ? 'green' : 'purple';
+    button.append(el('span', 'badge ' + color, String(index + 1)),
       copy(p.name, 'Категорий — ' + p.groups.length));
     if (p.id === prefs.active) button.append(icon('check'));
     button.onclick = () => {

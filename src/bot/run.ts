@@ -2,6 +2,7 @@ import { maxSender } from '../services/notifications.js';
 import { startWorker } from '../services/worker.js';
 import { Bot, MaxError } from '@maxhub/max-bot-api-client-ts';
 import { z } from 'zod';
+import { configuredMini } from '../auth/mini-config.js';
 import { configSchema } from '../auth/oauth.js';
 import { connectDatabase } from '../database/client.js';
 import { linkStore } from '../database/links.js';
@@ -37,8 +38,17 @@ async function run() {
     process.exitCode = 1;
     return;
   }
-  registerDemo(bot, url.success ? url.data : undefined);
   const config = configSchema.safeParse(process.env);
+  const miniRequested = process.argv.includes('--mini');
+  const miniUsername = config.success && (miniRequested || configuredMini(process.env, config.data.PUBLIC_BASE_URL))
+    ? bot.botInfo.username ?? undefined : undefined;
+  if (miniRequested && !miniUsername) {
+    console.error('MAX: проверьте настройки Gmail и публичное имя бота.');
+    process.exitCode = 1;
+    return;
+  }
+  if (miniUsername) console.log('MAX: включена кнопка «Открыть почту». Проверьте URL в кабинете бота.');
+  registerDemo(bot, url.success ? url.data : undefined, miniUsername);
   const database = config.success ? connectDatabase(config.data.DATABASE_URL) : undefined;
   const shutdown = new AbortController();
   const stop = () => {
@@ -55,10 +65,10 @@ async function run() {
       const result = await lock.query('SELECT pg_try_advisory_lock(41200) AS acquired');
       if (!result.rows[0].acquired) throw new Error('Polling already started');
       registerLinks(bot, linkStore(database.db, config.data.SESSION_SECRET));
-      drain = startWorker(database.db, config.data, shutdown.signal, maxSender(bot));
+      drain = startWorker(database.db, config.data, shutdown.signal, maxSender(bot, miniUsername));
     } else console.warn('MAX: доступно только демо. Проверьте настройки Gmail и PostgreSQL.');
     if (shutdown.signal.aborted) return;
-    console.log('MAX: запуск Long Polling, /start и /demo');
+    console.log('MAX: запуск Long Polling, /start и /mail');
     await bot.startPolling({ allowedUpdates: ['bot_started', 'message_created'], retry: false });
     if (!shutdown.signal.aborted) throw new Error('Polling stopped');
   } finally {

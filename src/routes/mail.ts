@@ -37,8 +37,10 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
       next();
     });
     router.get('/mail', (_req, res) => res.render('mail', { mode: 'gmail' }));
-    router.get('/auth/google', (req, res) => {
-      if (sessions.owner(req)) return res.redirect('/mail');
+    router.get('/auth/google', async (req, res) => {
+      const previous = sessions.owner(req);
+      const account = previous && await store.account(previous);
+      if (account && !account.needsLogin) return res.redirect('/mail');
       const { state, verifier } = sessions.issue(req, res);
       res.redirect(google.url(state, verifier));
     });
@@ -70,6 +72,10 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
       const owner = await sessions.owner(req);
       const account = owner && await store.account(owner);
       if (!owner || !account) return res.status(401).json({ error: 'Подключите Gmail.' });
+      if (req.method === 'GET' && req.get('X-CSRF-Token') !== undefined &&
+          req.get('X-CSRF-Token') !== sessions.csrf(req)) {
+        return res.status(401).json({ error: 'Сессия изменилась. Откройте почту заново.' });
+      }
       const refresh = () => vault.decrypt(account.encryptedRefreshToken, account.subject);
       const mailbox = () => {
         if (account.needsLogin) throw new LinkError('Подключите Gmail снова.', 401);
