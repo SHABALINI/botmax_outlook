@@ -15,8 +15,9 @@
   <header class="masthead">
     <div class="wrap head-inner">
       <div class="brand">
-        <span class="logo" aria-hidden="true"></span>
-        Ассистент
+        <button id="brand-home" type="button" disabled>
+          <span class="logo" aria-hidden="true"></span>Ассистент
+        </button>
         <% if (pageMode === 'demo') { %><button id="about-demo" class="demo-badge" aria-label="О демо и подключении Gmail">Демо</button><% } %>
       </div>
       <nav id="tabs" aria-label="Разделы" hidden>
@@ -26,7 +27,7 @@
       </nav>
       <div id="account-tools" hidden>
         <button class="icon-btn" id="bell" aria-label="Уведомления в MAX" title="Уведомления в MAX"><i data-icon="bell"></i></button>
-        <button class="profile-select" id="choose-profile" aria-label="Выбрать профиль">
+        <button class="profile-select" id="choose-profile" aria-label="Выбрать конфигурацию" aria-describedby="head-profile" title="Выбрать конфигурацию">
           <span id="head-profile"></span><i data-icon="down"></i>
         </button>
       </div>
@@ -88,7 +89,7 @@
     <div id="settings" class="narrow" hidden>
       <h1>Настройки</h1>
       <section class="panel">
-        <button id="profile" class="setting">
+        <button id="profile" class="setting" aria-label="Выбрать конфигурацию" aria-describedby="profile-name email">
           <span class="copy"><strong id="profile-name"></strong><span id="email"></span></span><i data-icon="down"></i>
         </button>
         <button class="setting" id="alerts">
@@ -106,7 +107,7 @@
         <button class="text-btn" id="add" aria-label="Добавить категорию"><i data-icon="plus"></i>Добавить</button>
       </div>
       <section class="panel" id="rules"></section>
-      <p class="hint" id="local-hint">Профили, правила и избранное сохраняются в этом браузере. Метки Gmail не меняются.</p>
+      <p class="hint" id="local-hint"></p>
     </div>
     <div id="reader" class="narrow" hidden>
       <div class="reader-top">
@@ -114,7 +115,8 @@
         <button id="reader-star" class="icon-btn star"><i data-icon="star"></i></button>
       </div>
       <article class="panel">
-        <button id="change" title="Изменить категорию"><span></span><i data-icon="down"></i></button>
+        <span id="fixed-category" hidden></span>
+        <button id="change" title="Изменить категорию" hidden><span></span><i data-icon="down"></i></button>
         <h1 id="subject" tabindex="-1" dir="auto"></h1>
         <div class="from">
           <span class="avatar" id="sender-avatar"></span>

@@ -58,14 +58,14 @@ function edit(profile: Profile, save: () => void, item?: Group) {
 }
 
 export function renderRules(profile: Profile, save: () => void) {
-  const server = profile.id === 'server';
-  byId('add').hidden = server;
-  byId('local-hint').textContent = server
-    ? 'Категории общие с ботом. Откройте письмо, чтобы исправить категорию или вернуть автоматический выбор. Метки Gmail не меняются.'
-    : 'Категории и исправления этого профиля действуют только на устройстве. При включённом ИИ настройки категорий передаются для сортировки.';
-  byId('add').onclick = server ? null : () => edit(profile, save);
+  const editable = profile.id === 'custom';
+  byId('add').hidden = !editable;
+  byId('local-hint').textContent = editable
+    ? 'Правила и исправления сохраняются в этом браузере. При включённом ИИ настройки категорий передаются для сортировки.'
+    : 'Чтобы добавлять и менять категории, выберите конфигурацию «Пользовательская».';
+  byId('add').onclick = editable ? () => edit(profile, save) : null;
   byId('rules').replaceChildren(...profile.groups.map(item => {
-    if (server) {
+    if (!editable) {
       const row = el('div', 'setting rule');
       row.append(copy(item.name, item.description));
       return row;
@@ -80,16 +80,15 @@ export function renderRules(profile: Profile, save: () => void) {
 }
 
 export function chooseProfile(prefs: Preferences, save: () => void, email?: string) {
-  showDialog('Выбрать профиль');
+  showDialog('Выбрать конфигурацию');
   if (email) choices.append(el('strong', '', email));
-  choices.append(el('p', 'hint', email
-    ? '«Почта MAX» использует категории бота. Другие профили меняют только отображение писем на устройстве.'
-    : 'У каждого профиля свои категории и правила для одного почтового ящика.'));
-  for (const [index, p] of prefs.profiles.entries()) {
+  for (const p of prefs.profiles) {
     const button = el('button', 'setting choice');
-    const color = p.id === 'server' ? 'orange' : p.id === 'study' ? 'blue' : p.id === 'work' ? 'green' : 'purple';
-    button.append(el('span', 'badge ' + color, String(index + 1)),
-      copy(p.name, 'Категорий — ' + p.groups.length));
+    const description = p.id === 'custom'
+      ? 'Можно добавлять и менять категории в этом браузере'
+      : email ? 'Фиксированные категории бота' : 'Фиксированные категории';
+    button.append(copy(p.name, description));
+    button.setAttribute('aria-pressed', String(p.id === prefs.active));
     if (p.id === prefs.active) button.append(icon('check'));
     button.onclick = () => {
       prefs.active = p.id;

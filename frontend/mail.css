@@ -107,6 +107,8 @@ main { padding-block: 32px max(40px, env(safe-area-inset-bottom)) }
   align-items: center;
 }
 .brand { font-size: 24px; gap: 10px; letter-spacing: -.045em }
+#brand-home { gap: inherit; letter-spacing: inherit; min-height: 40px }
+#brand-home:disabled { opacity: 1; cursor: default; transform: none }
 .logo { width: 40px; height: 40px; background: url('./mark.svg?no-inline') center / contain no-repeat }
 .demo-badge {
   position: relative;
@@ -125,7 +127,7 @@ main { padding-block: 32px max(40px, env(safe-area-inset-bottom)) }
   content: ''; position: absolute; bottom: -1px; height: 3px; background: currentColor; border-radius: 4px 4px 0 0; width: 100%;
 }
 #tabs button[aria-current] .icon { fill: color-mix(in srgb, currentColor 12%, transparent) }
-#account-tools { margin-left: auto; gap: 20px }
+#account-tools { margin-left: auto; gap: 20px; min-width: 0 }
 #bell { position: relative; color: var(--secondary); background: var(--bg) }
 #bell .icon { width: 22px; height: 22px }
 #bell::before, #bell::after {
@@ -149,9 +151,10 @@ main { padding-block: 32px max(40px, env(safe-area-inset-bottom)) }
   background: #dc2626;
 }
 #bell.paused::before { transform: rotate(45deg) }
-.profile-select { min-height: 40px; gap: 9px; font-size: 14px; font-weight: 750; white-space: nowrap }
+.profile-select { min-height: 40px; min-width: 0; gap: 9px; font-size: 14px; font-weight: 750; white-space: nowrap }
+#head-profile { overflow: hidden; text-overflow: ellipsis }
 .profile-select > .icon { width: 15px; color: var(--secondary); stroke-width: 2.4 }
-.avatar, .badge {
+.avatar {
   background: var(--tint, var(--soft)); color: var(--tone, var(--brand));
   width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
   flex: none; font-size: 16px; font-weight: 780; letter-spacing: -.02em;
@@ -257,7 +260,7 @@ time { color: var(--muted); font-size: 13px; font-weight: 575 }
 .reader-top { justify-content: space-between; margin-bottom: 14px }
 article { padding: clamp(20px, 4vw, 36px) }
 article h1 { font-size: clamp(22px, 4vw, 29px); line-height: 1.35; margin: 16px 0 23px }
-#change { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 168px); font-size: 14px; padding: 8px 15px }
+#fixed-category, #change { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 14px; padding: 8px 15px }
 #change span { text-overflow: ellipsis; overflow: hidden }
 #change .icon { flex: none; width: 16px; height: 16px }
 .from { gap: 14px; padding-bottom: 24px; border-bottom: 1px solid var(--line); margin-bottom: 24px }
@@ -276,7 +279,6 @@ article h1 { font-size: clamp(22px, 4vw, 29px); line-height: 1.35; margin: 16px 
 #alerts > .icon:first-child, #connect > .icon:first-child, #disconnect > .icon { margin-inline: 13px }
 #disconnect > .icon { color: inherit }
 .hint { font-size: 13px; margin-top: 12px; line-height: 1.55 }
-.badge { width: 42px; height: 42px; border-radius: 13px }
 .rule small { color: var(--brand); font-size: 12px; font-weight: 575 }
 .choice > .icon:last-child { color: var(--brand); stroke-width: 2.5 }
 .choice strong { flex: 1 }
@@ -340,7 +342,7 @@ fieldset { border: 0; padding: 0; min-width: 0 }
 }
 
 @media (hover: hover) {
-  #tabs button:hover, .setting:hover, .profile-select:hover, #sort:hover, .message:hover strong { color: var(--brand) }
+  #brand-home:enabled:hover, #tabs button:hover, button.setting:hover, a.setting:hover, .profile-select:hover, #sort:hover, .message:hover strong { color: var(--brand) }
   .icon-btn:hover, .soft:hover { background: var(--bg); color: var(--brand) }
   .star:hover { color: var(--star) }
   .category:hover { transform: translateY(-2px) }
@@ -417,7 +419,7 @@ fieldset { border: 0; padding: 0; min-width: 0 }
   #sort { font-size: 12px }
   #reload { width: 31px }
 }
-@media (max-width: 359px) {
+@media (max-width: 410px) {
   .brand:has(.demo-badge) .logo { display: none }
 }
 @media (prefers-color-scheme: dark) {

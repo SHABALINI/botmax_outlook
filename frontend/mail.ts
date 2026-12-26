@@ -1,7 +1,7 @@
 import './mail.css';
 import type { MailCategory, MailDetail, MailMetadata, MailPage } from '../shared/types/mail.js';
 import { accountControls, checkMax, endSession, mini, startMax, message, request, RequestError, type Settings } from './account.js';
-import { predictions, classify, dayStart, parseSender, preferences, select, withServerProfile, type Filter, type Group, type Period, type Preferences } from './inbox.js';
+import { predictions, classify, dayStart, parseSender, preferences, select, type Filter, type Group, type Period, type Preferences } from './inbox.js';
 import { chooseProfile, renderRules } from './profiles.js';
 import { bridge, byId, choices, confirmAction, copy, el, icon, modal, navigation, openOutside, showDialog, toast } from './ui.js';
 
@@ -13,6 +13,7 @@ const list = byId('list');
 const status = byId('status');
 const error = byId('error');
 const star = byId('reader-star');
+const brandHome = byId<HTMLButtonElement>('brand-home');
 type Tab = 'home' | 'stars' | 'settings';
 let tab: Tab = 'home';
 let filter = defaults();
@@ -39,6 +40,7 @@ function persist() {
 function logout(notice: string, clear = false) {
   if (ended) return;
   ended = true;
+  brandHome.disabled = true;
   endSession();
   detailRequest?.abort();
   modal.close();
@@ -130,7 +132,7 @@ byId('ai-sort').onclick = () => {
     return;
   }
   confirmAction(enable ? 'Включить сортировку с ИИ?' : 'Отключить сортировку с ИИ?',
-    enable ? disclosure + ' Это касается новых писем и писем при загрузке списка во всех профилях этого ящика. Отключить ИИ можно в настройках.'
+    enable ? disclosure + ' Это касается новых писем и писем при загрузке списка в обеих конфигурациях этого ящика. Отключить ИИ можно в настройках.'
       : 'Новые данные больше не будут передаваться в DeepSeek через ProxyAPI. Уже назначенные серверные категории сохранятся.',
     enable ? 'Разрешить и включить' : 'Отключить', () => {
       void run('Меняем настройки…', async () => {
@@ -250,7 +252,7 @@ function categories(counts: Map<string, number>) {
   const all = { id: 'all', name: 'Все письма', color: 'gray' };
   const groups = [all, ...profile().groups];
   const strip = byId('categories');
-  byId('manage').hidden = profile().id === 'server';
+  byId('manage').hidden = profile().id !== 'custom';
   strip.replaceChildren(...groups.map((group, index) => {
     const button = el('button', 'category ' + group.color);
     button.setAttribute('aria-pressed', String(group.id === filter.group));
@@ -315,6 +317,7 @@ function reset() {
 }
 
 function render() {
+  brandHome.disabled = false;
   byId('tabs').hidden = byId('account-tools').hidden = false;
   byId('settings').hidden = tab !== 'settings' || !!reading;
   byId('inbox').hidden = !!reading || tab === 'settings';
@@ -331,49 +334,30 @@ function render() {
 }
 
 function renderCategory(mail: MailMetadata) {
-  const group = classify(profile(), mail);
-  const server = profile().id === 'server';
+  const current = profile();
+  const group = classify(current, mail);
+  const fixed = byId('fixed-category');
   const button = byId('change');
+  byId('sender-avatar').className = 'avatar ' + group.color;
+  button.hidden = current.id !== 'custom';
+  fixed.hidden = !button.hidden;
+  if (button.hidden) {
+    button.onclick = null;
+    fixed.className = 'pill ' + group.color;
+    fixed.textContent = group.name;
+    return;
+  }
   button.className = 'pill ' + group.color;
   button.querySelector('span')!.textContent = group.name;
   button.title = 'Изменить категорию · ' + group.name;
-  byId('sender-avatar').className = 'avatar ' + group.color;
   button.onclick = () => {
     showDialog('Категория письма');
-    const current = profile();
-    const override = server ? (mail.categorySource === 'manual' ? mail.category : undefined) : current.overrides[mail.externalId];
-    if (server) choices.append(el('p', 'hint', 'Изменение сохранится для этого письма в приложении и боте.'));
+    const override = current.overrides[mail.externalId];
     for (const item of [undefined, ...current.groups]) {
       const option = el('button', 'setting choice');
       option.append(el('strong', '', item?.name ?? 'Определять автоматически'));
       if (item?.id === override) option.append(icon('check'));
-      option.onclick = async () => {
-        if (server) {
-          if (!account || busy) return;
-          busy = true;
-          const buttons = choices.querySelectorAll('button');
-          buttons.forEach(b => b.disabled = true);
-          try {
-            const result = await request<MailCategory>('/api/messages/' + encodeURIComponent(mail.externalId) +
-              '/category', account.csrf, { category: item?.id ?? null }, undefined, 'PATCH');
-            applyCategory(mail, result);
-            if (choices.contains(option)) modal.close();
-            if (!reading) renderList();
-            toast(item ? 'Категория сохранена' : 'Автоматическая категория восстановлена');
-          } catch (e) {
-            if (ended) return;
-            if (e instanceof RequestError && e.code === 401) return logout(e.message);
-            const error = byId('modal-error');
-            if (modal.open && choices.contains(option)) {
-              error.textContent = message(e);
-              error.hidden = false;
-            } else toast(message(e));
-          } finally {
-            busy = false;
-            buttons.forEach(b => b.disabled = false);
-          }
-          return;
-        }
+      option.onclick = () => {
         if (item) current.overrides[mail.externalId] = item.id;
         else delete current.overrides[mail.externalId];
         persist();
@@ -537,6 +521,7 @@ window.addEventListener('popstate', () => {
   target?.focus({ preventScroll: true });
 });
 byId('back').onclick = back;
+brandHome.onclick = () => go('home');
 for (const button of document.querySelectorAll<HTMLElement>('[data-tab]')) {
   button.onclick = () => go(button.dataset.tab as Tab);
 }
@@ -622,7 +607,6 @@ async function initialize() {
   const suffix = demo ? 'demo' : account?.preferencesKey;
   key = suffix ? 'assistant.v1.' + suffix : '';
   prefs = preferences(key, demo);
-  if (!demo) prefs = withServerProfile(prefs);
   await load();
   render();
 }
