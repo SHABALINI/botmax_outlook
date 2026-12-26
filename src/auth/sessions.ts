@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 
 export type Owner = { userId: string; accountId: string; bindingId?: string };
 const random = () => randomBytes(32).toString('base64url');
-const cookie = 'mail_session';
+
 const minute = 60_000;
 type Session = {
   expires: number;
@@ -19,7 +19,7 @@ export class Sessions {
       if (entry.expires <= Date.now()) this.store.delete(key);
     }
   }
-  constructor(private secret: string) {
+  constructor(private secret: string, private cookie = 'mail_session') {
     setInterval(() => this.sweep(), minute).unref();
   }
 
@@ -28,8 +28,9 @@ export class Sessions {
   }
 
   private read(req: Request) {
-    const id = req.headers.cookie?.match(/(?:^|;\s*)mail_session=([\w-]{43})(?:;|$)/)?.[1];
-    if (!id) return;
+    const matches = req.headers.cookie?.split(/;\s*/).filter(item => item.startsWith(this.cookie + '='));
+    const id = matches?.[0]?.slice(this.cookie.length + 1);
+    if (matches?.length !== 1 || !id || !/^[\w-]{43}$/.test(id)) return;
     const key = this.key(id);
     const session = this.store.get(key);
     if (session && session.expires > Date.now()) return { key, session };
@@ -40,7 +41,7 @@ export class Sessions {
     if (prior) this.store.delete(prior.key);
     const id = random();
     this.store.set(this.key(id), session);
-    res.cookie(cookie, id, { httpOnly: true, sameSite: 'lax', secure: req.secure,
+    res.cookie(this.cookie, id, { httpOnly: true, sameSite: 'lax', secure: req.secure,
       maxAge: session.expires - Date.now(), path: '/' });
   }
 
@@ -73,6 +74,6 @@ export class Sessions {
     for (const [key, entry] of this.store) {
       if (entry.owner?.accountId === accountId) this.store.delete(key);
     }
-    res.clearCookie(cookie, { path: '/', httpOnly: true, sameSite: 'lax', secure: res.req.secure });
+    res.clearCookie(this.cookie, { path: '/', httpOnly: true, sameSite: 'lax', secure: res.req.secure });
   }
 }

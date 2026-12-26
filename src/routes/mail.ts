@@ -1,3 +1,4 @@
+import { callback, mountMiniLogin } from './mini-login.js';
 import { createHmac } from 'node:crypto';
 import { LinkError } from '../database/links.js';
 import { json, Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express';
@@ -10,16 +11,15 @@ import type { maxSessions } from '../auth/max-sessions.js';
 import { Sessions, type Owner } from '../auth/sessions.js';
 import { tokenVault } from '../auth/tokens.js';
 
-type Access = Omit<ReturnType<typeof googleAccess>, 'mailbox'> & { mailbox(refresh: string): MailProvider };
-const callback = z.object({ state: z.string().length(43), code: z.string().min(1).max(4096).optional(),
-  error: z.string().optional() });
+export type Access = Omit<ReturnType<typeof googleAccess>, 'mailbox'> & { mailbox(refresh: string): MailProvider };
 const page = z.strictObject({ pageToken: z.string().min(1).max(2048).optional() });
 const params = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) });
 const correction = z.strictObject({ category: z.enum(categories).nullable() });
 const empty = z.strictObject({});
 
 export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<typeof configSchema>,
-  google: Access = googleAccess(config), mini?: ReturnType<typeof maxSessions>) {
+  client?: Access, mini?: ReturnType<typeof maxSessions>) {
+  const google = client ?? googleAccess(config, mini ? mini.origin + '/auth/google/callback' : undefined);
   const router = Router();
   const links = store.links(config.SESSION_SECRET);
   const sessions = mini ?? new Sessions(config.SESSION_SECRET);
@@ -62,7 +62,7 @@ export function mailRouter(store: ReturnType<typeof mailStore>, config: z.infer<
       }
     });
   } else {
-    router.use(sessions.router);
+    mountMiniLogin(router, sessions, links, google, vault, config.SESSION_SECRET);
   }
 
   type Context = { owner: Owner; email: string; refresh(): string; mailbox(): MailProvider };

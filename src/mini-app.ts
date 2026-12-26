@@ -14,7 +14,7 @@ const assets = new Set(['mail.js', 'mail.css', 'mark.svg', 'manrope-cyrillic-wgh
   'manrope-latin-wght-normal.woff2']);
 const routes = {
   GET: /^\/api\/(?:auth\/status|account|max|messages(?:\/[a-zA-Z0-9_-]{1,128})?)$/,
-  POST: /^\/api\/(?:auth\/(?:max|logout)|max|messages\/saved)$/,
+  POST: /^\/api\/(?:auth\/(?:max|logout|gmail)|max|messages\/saved)$/,
   PATCH: /^\/api\/messages\/[a-zA-Z0-9_-]{1,128}\/category$/,
 };
 
@@ -53,6 +53,8 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
       return res.sendFile(req.path.slice(8), { root: 'public/assets', cacheControl: false },
         error => { if (error && !res.headersSent) res.sendStatus(404); });
     }
+    if (req.method === 'GET' && (req.path === '/connect/google' ||
+        (req.path === '/auth/google/callback' && req.url.includes('?')))) return next();
     const method = req.method;
     if ((method !== 'GET' && method !== 'POST' && method !== 'PATCH') || !routes[method].test(req.path) ||
         !req.url.startsWith('/api/')) return res.sendStatus(404);

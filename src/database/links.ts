@@ -82,8 +82,46 @@ export function linkStore(db: Database, secret: string) {
     async status(maxId: string): Promise<string> {
       const [row] = await state().where(and(eq(users.maxId, maxId), isNotNull(accounts.linkId)));
       if (!row) return 'Gmail не привязан. Начните с /connect.';
-      if (row.needsLogin) return 'Доступ Gmail истёк. Войдите снова на компьютере и включите уведомления.';
+      if (row.needsLogin) return 'Доступ Gmail истёк. Повторите вход в Gmail через /connect.';
       return row.enabled ? 'Gmail привязан. Уведомления включены.' : 'Gmail привязан. Уведомления приостановлены.';
+    },
+    beginMini(maxId: string, ticket: string) {
+      return change(db, async tx => {
+        await tx.delete(requests).where(lt(requests.expiresAt, sql`clock_timestamp()`));
+        const values = { maxId, digest: digest(ticket), issuedAt: sql`clock_timestamp()`,
+          expiresAt: sql`clock_timestamp() + interval '10 minutes'`, confirmation: null, accountId: null };
+        await tx.insert(requests).values(values).onConflictDoUpdate({ target: requests.maxId, set: values });
+      });
+    },
+    finishMini(maxId: string, ticket: string, subject: string, email: string, encrypted: string, cursor: string) {
+      return change(db, async tx => {
+        const [valid] = await tx.delete(requests).where(and(eq(requests.maxId, maxId),
+          eq(requests.digest, digest(ticket)), gt(requests.expiresAt, sql`clock_timestamp()`))).returning();
+        if (!valid) throw invalid();
+        const [existing] = await tx.select({ account: accounts, user: users }).from(accounts)
+          .innerJoin(users, eq(users.id, accounts.userId))
+          .where(and(eq(accounts.provider, 'gmail'), eq(accounts.subject, subject))).for('update');
+        const [bound] = await tx.select().from(users).where(eq(users.maxId, maxId));
+        if ((bound && bound.id !== existing?.user.id) ||
+            (existing?.user.maxId && (existing.user.maxId !== maxId || !existing.account.needsLogin))) {
+          throw new LinkError('Проверьте выбранный Gmail и текущую привязку в /status. Для смены используйте /unlink.');
+        }
+        const userId = existing?.user.id ?? randomUUID();
+        const accountId = existing?.account.id ?? randomUUID();
+        const bindingId = randomUUID();
+        const fields = { email, encryptedRefreshToken: encrypted, bindingId, linkId: randomUUID(),
+          initializedAt: new Date(), syncCursor: cursor, syncAfter: null, syncFailures: 0, needsLogin: false };
+        if (existing) {
+          await tx.delete(requests).where(eq(requests.accountId, accountId));
+          await cancelPending(tx, accountId);
+          await tx.update(accounts).set(fields).where(eq(accounts.id, accountId));
+          await tx.update(users).set({ maxId, notificationsEnabled: true }).where(eq(users.id, userId));
+        } else {
+          await tx.insert(users).values({ id: userId, maxId, notificationsEnabled: true });
+          await tx.insert(accounts).values({ id: accountId, userId, provider: 'gmail', subject, ...fields });
+        }
+        return { userId, accountId, bindingId, needsLogin: false, notificationsEnabled: true };
+      });
     },
     issue(maxId: string) {
       return change(db, async tx => {

@@ -8,7 +8,18 @@ import { connectDatabase } from '../database/client.js';
 import { linkStore } from '../database/links.js';
 import { registerDemo, registerLinks } from './max.js';
 
+import { once } from 'node:events';
+import type { Server } from 'node:http';
+import { createMiniApp } from '../mini-app.js';
+
 async function run() {
+  const serve = process.argv.includes('--serve-mini');
+  const mini = configuredMini(process.env, process.env.PUBLIC_BASE_URL ?? '');
+  if (serve && !mini) {
+    console.error('Для production задайте MAX_MINI_ORIGIN, MAX_MINI_PROXY_SECRET и MAX_BOT_TOKEN.');
+    process.exitCode = 1;
+    return;
+  }
   const token = process.env.MAX_BOT_TOKEN?.trim();
   if (!token) throw new Error('MAX_BOT_TOKEN');
   const url = z.url({ protocol: /^https$/ }).safeParse(process.env.PUBLIC_BASE_URL);
@@ -40,7 +51,7 @@ async function run() {
   }
   const config = configSchema.safeParse(process.env);
   const miniRequested = process.argv.includes('--mini');
-  const miniUsername = config.success && (miniRequested || configuredMini(process.env, config.data.PUBLIC_BASE_URL))
+  const miniUsername = config.success && (miniRequested || mini)
     ? bot.botInfo.username ?? undefined : undefined;
   if (miniRequested && !miniUsername) {
     console.error('MAX: проверьте настройки Gmail и публичное имя бота.');
@@ -56,6 +67,7 @@ async function run() {
     bot.stopPolling();
   };
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
+  let server: Server | undefined;
   let lock;
   let drain: (() => Promise<void>) | undefined;
   try {
@@ -64,7 +76,14 @@ async function run() {
       lock.on('error', stop);
       const result = await lock.query('SELECT pg_try_advisory_lock(41200) AS acquired');
       if (!result.rows[0].acquired) throw new Error('Polling already started');
-      registerLinks(bot, linkStore(database.db, config.data.SESSION_SECRET));
+      if (serve && mini) {
+        await lock.query('SELECT binding_id FROM accounts, max_launches LIMIT 0');
+        server = createMiniApp(database.db, config.data, mini).listen(3002, '127.0.0.1');
+        await once(server, 'listening');
+        console.log('Mini App слушает порт 3002. Redirect URI для Google Cloud:');
+        console.log(mini.MAX_MINI_ORIGIN + '/auth/google/callback');
+      }
+      registerLinks(bot, linkStore(database.db, config.data.SESSION_SECRET), miniUsername);
       drain = startWorker(database.db, config.data, shutdown.signal, maxSender(bot, miniUsername));
     } else console.warn('MAX: доступно только демо. Проверьте настройки Gmail и PostgreSQL.');
     if (shutdown.signal.aborted) return;
@@ -73,6 +92,7 @@ async function run() {
     if (!shutdown.signal.aborted) throw new Error('Polling stopped');
   } finally {
     stop();
+    if (server?.listening) await server[Symbol.asyncDispose]();
     await drain?.();
     lock?.release(true);
     await database?.pool.end();

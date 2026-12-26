@@ -1,5 +1,5 @@
 import type { MailError } from '../shared/types/mail.js';
-import { bridge, byId, confirmAction, modal, showDialog, toast } from './ui.js';
+import { openOutside, bridge, byId, confirmAction, modal, showDialog, toast } from './ui.js';
 
 export type Settings = { email: string; csrf: string; preferencesKey: string; maxId?: string | null;
   linkId: string | null; enabled: boolean; needsLogin: boolean };
@@ -46,13 +46,51 @@ export async function checkMax() {
   if (!state.authenticated || !sessionCsrf || state.csrf !== sessionCsrf) {
     throw new RequestError(401, 'Сессия изменилась. Заново откройте приложение в MAX.');
   }
-  if (!state.gmailConnected) throw new RequestError(401,
-    'Отправьте /connect боту в личном чате. На компьютере с сервером откройте http://localhost:3000/mail во внешнем браузере, войдите в Gmail и введите код в разделе уведомлений. Затем откройте приложение заново.');
-  if (state.needsLogin) throw new RequestError(401,
-    'Снова войдите в Gmail на компьютере через http://localhost:3000/mail и откройте приложение заново.');
+  return state;
 }
 
-export async function startMax() {
+async function prepareLogin(csrf: string, needsLogin: boolean, connected: () => void, retry = false) {
+  const api = '/api/auth/gmail';
+  const guest = byId('guest');
+  const form = byId<HTMLFormElement>('gmail-confirm');
+  const pin = byId<HTMLInputElement>('gmail-code');
+  const notice = byId('guest-notice');
+  const login = byId('login');
+  const { path } = await request<{ path?: string }>(api, csrf, { action: retry ? 'start' : 'prepare' });
+  guest.hidden = false;
+  login.hidden = !path;
+  form.hidden = !!path;
+  pin.value = '';
+  const instruction = 'Введите восемь цифр со страницы, открывшейся после входа в Google.';
+  notice.textContent = path ? (needsLogin ? 'Доступ истёк. Войдите снова в тот же Gmail.' :
+    'Войдите в Google во внешнем браузере и вернитесь сюда с кодом.') : instruction;
+  login.onclick = () => {
+    if (!path) return;
+    openOutside(path);
+    notice.textContent = instruction;
+    login.hidden = true;
+    form.hidden = false;
+  };
+  byId('gmail-retry').onclick = () => {
+    void prepareLogin(csrf, needsLogin, connected, true).catch(error => { notice.textContent = message(error); });
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const submit = form.querySelector('button')!;
+    submit.disabled = true;
+    try {
+      await request(api, csrf, { action: 'confirm', code: pin.value, consent: true });
+      guest.hidden = true;
+      pin.value = '';
+      connected();
+    } catch (error) {
+      notice.textContent = message(error);
+      submit.disabled = false;
+    }
+  };
+}
+
+export async function startMax(connected: () => void) {
   const initData = bridge()?.initData;
   if (!initData) throw new RequestError(401, 'Откройте приложение из чата с ботом в MAX.');
   if (!sessionCsrf) {
@@ -60,7 +98,10 @@ export async function startMax() {
     if (!state.authenticated || !state.csrf) throw new RequestError(401, 'Не удалось войти через MAX.');
     sessionCsrf = state.csrf;
   }
-  await checkMax();
+  const state = await checkMax();
+  if (state.gmailConnected && !state.needsLogin) return true;
+  await prepareLogin(state.csrf, state.needsLogin, connected);
+  return false;
 }
 
 export function message(error: unknown) {

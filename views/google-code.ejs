@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подтверждение Gmail</title>
+  <link rel="stylesheet" href="/assets/mail.css">
+</head>
+<body>
+  <main id="guest" class="panel compact">
+    <h1>Вернитесь в MAX</h1>
+    <p>Чтобы подключить <strong><%= email %></strong>, введите этот код в мини-приложении почты.</p>
+    <p class="gmail-pin"><%= pin %></p>
+    <p>Осталось до <%= minutes %> мин.</p>
+    <p class="hint">Никому не отправляйте код, даже боту. Если вы не начинали вход, закройте страницу.</p>
+  </main>
+</body>
+</html>

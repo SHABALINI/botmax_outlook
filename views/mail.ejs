@@ -42,6 +42,14 @@
       <p id="guest-notice" role="status"></p>
       <button class="primary" id="login" hidden><i data-icon="google"></i>Подключить Gmail</button>
 
+      <% if (pageMode === 'max') { %>
+      <form id="gmail-confirm" hidden>
+        <label>Код из браузера<input id="gmail-code" inputmode="numeric" required pattern="[0-9]{8}" maxlength="8" autocomplete="off"></label>
+        <p>В MAX будут доступны письма и уведомления с темой и отправителем. Вводите только код из своего браузера.</p>
+        <button class="primary">Подключить и включить уведомления</button>
+        <button type="button" class="soft" id="gmail-retry">Начать заново</button>
+      </form>
+      <% } %>
       <p class="hint">Только чтение. Ассистент не меняет письма и не отмечает их прочитанными в Gmail.</p>
     </section>
     <div id="inbox" hidden>

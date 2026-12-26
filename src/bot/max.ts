@@ -40,7 +40,7 @@ export function registerDemo(bot: Bot, demoUrl?: string, miniUsername?: string) 
   bot.catch(() => console.error('MAX: не удалось обработать событие'));
 }
 
-export function registerLinks(bot: Bot, links: ReturnType<typeof linkStore>) {
+export function registerLinks(bot: Bot, links: Omit<ReturnType<typeof linkStore>, 'beginMini' | 'finishMini'>, miniUsername?: string) {
   for (const command of ['connect', 'status', 'unlink']) {
     bot.command(command, async ctx => {
       const { sender, recipient } = ctx.message;
@@ -50,6 +50,9 @@ export function registerLinks(bot: Bot, links: ReturnType<typeof linkStore>) {
       let text: string;
       try {
         if (command === 'connect') {
+          if (miniUsername) {
+            return ctx.reply('Нажмите «Открыть почту» → «Подключить Gmail». Войдите в Google во внешнем браузере и введите код в мини-приложении. Никому не отправляйте код.', mailButton(miniUsername));
+          }
           const code = await links.issue(maxId);
           text = [
             'Ваш ID MAX — ' + maxId, 'Код на 5 минут', code,

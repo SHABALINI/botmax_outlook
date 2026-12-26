@@ -117,7 +117,7 @@ export function maxSessions(store: Store, token: string, origin: string) {
     res.json({ authenticated: false });
   });
   return {
-    router, origin,
+    router, origin, limit, current,
     csrf: (req: Request) => read(req)?.session.csrf,
     async owner(req: Request) {
       const { session, binding } = await current(req);

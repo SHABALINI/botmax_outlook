@@ -1,3 +1,4 @@
+import { get } from 'node:https';
 import { miniConfig } from './auth/mini-config.js';
 
 // Проверяем только собственное приложение без cookie, токена бота, initData и почты.
@@ -5,21 +6,35 @@ export async function checkMini(origin: string) {
   const base = miniConfig.shape.MAX_MINI_ORIGIN.safeParse(origin);
   if (!base.success) throw new Error('Укажите HTTPS origin без пути и порта.');
   const check = async (path: string, status: number, pattern?: string) => {
-    const response = await fetch(base.data + path, {
-      redirect: 'manual', signal: AbortSignal.timeout(20000),
-      headers: { 'Cache-Control': 'no-cache' },
+    // Повторяем только сетевой сбой конкретного запроса. Не следуем за редиректами.
+    const probe = () => new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      get(base.data + path, {
+        signal: AbortSignal.timeout(25000), headers: { 'Cache-Control': 'no-cache' },
+      }, response => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => {
+          if (pattern && body.length < 256000) body += chunk;
+        });
+        response.once('error', reject);
+        response.once('end', () => resolve({ status: response.statusCode, body }));
+      }).once('error', reject);
     });
-    if (response.status !== status || (pattern && !(await response.text()).includes(pattern))) {
+    const response = await probe().catch(probe).catch(() => {
+      throw new Error('Нет ответа по HTTPS для ' + path);
+    });
+    if (response.status !== status || (pattern && !response.body.includes(pattern))) {
       throw new Error('Проверка не пройдена для ' + path + ' (HTTP ' + response.status + ')');
     }
-    if (!response.bodyUsed) await response.body?.cancel();
   };
   await check('/', 200, 'data-mode="max"');
   await Promise.all([
-    check('/assets/mail.js', 200, '/api/auth/max'),
+    check('/assets/mail.js', 200, '/api/auth/gmail'),
     check('/assets/mail.css', 200, '.masthead'),
     check('/api/messages', 401),
     check('/api/auth/status', 401),
+    check('/connect/google', 400),
+    check('/auth/google/callback?error=access_denied', 400),
     check('/mail', 404),
     check('/auth/google', 404),
     check('/health', 404),

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { Resolver } from 'node:dns/promises';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
@@ -63,7 +64,16 @@ async function run() {
     // SSH не получает переменные окружения с ключами приложения или агент пользователя.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       /^(path|systemroot|windir|temp|tmp|userprofile|home)$/i.test(key)));
-    const ssh = spawn('ssh', ['-F', 'none', '-T', '-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
+    const target: string[] = [];
+    if (process.env.MAIL_DNS_SERVER) {
+      const resolver = new Resolver({ timeout: 3000, tries: 2 });
+      resolver.setServers([process.env.MAIL_DNS_SERVER]);
+      const [address] = await resolver.resolve4('localhost.run');
+      if (!address || isIP(address) !== 4) throw new Error('Нет адреса localhost.run');
+      // Даже при подключении по IP сверяем закреплённый ключ имени localhost.run.
+      target.push('-o', 'HostName=' + address, '-o', 'HostKeyAlias=localhost.run');
+    }
+    const ssh = spawn('ssh', ['-F', 'none', ...target, '-T', '-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
       '-o', 'IdentityAgent=none', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
       '-o', 'UserKnownHostsFile=./scripts/mini_known_hosts', '-o', 'GlobalKnownHostsFile=none',
       '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=12', '-o', 'ExitOnForwardFailure=yes',
@@ -77,7 +87,7 @@ async function run() {
       ssh.kill();
     };
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, stop);
-    const timeout = setTimeout(() => ssh.kill(), 90000);
+    const timeout = setTimeout(() => ssh.kill(), 150000);
     async function verify() {
       for (let attempt = 0; attempt < 5 && !stopping; attempt++) {
         try {
@@ -86,6 +96,8 @@ async function run() {
           clearTimeout(timeout);
           console.log('HTTPS проверен. URL мини-приложения для кабинета MAX');
           console.log(origin);
+          console.log('Добавьте в Google Cloud для тестового входа и удалите до остановки туннеля:');
+          console.log(origin + '/auth/google/callback');
           console.log('Оставьте терминал открытым. Удалите URL из MAX перед остановкой туннеля.');
           return;
         } catch (error) {
@@ -122,7 +134,7 @@ async function run() {
     } finally {
       clearTimeout(timeout);
       lines.close();
-      if (origin) console.warn('Туннель закрыт. Уберите старый URL из кабинета MAX.');
+      if (origin) console.warn('Туннель закрыт. Уберите старый URL из MAX и Google Cloud.');
     }
   } finally {
     server.close();

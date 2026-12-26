@@ -16,9 +16,9 @@ export const configSchema = z.object({
 });
 type Config = z.infer<typeof configSchema>;
 
-export function googleAccess(config: Config) {
+export function googleAccess(config: Config, redirectUri: string = config.GOOGLE_REDIRECT_URI) {
   const client = () => new auth.OAuth2({
-    clientId: config.GOOGLE_CLIENT_ID, clientSecret: config.GOOGLE_CLIENT_SECRET, redirectUri: config.GOOGLE_REDIRECT_URI,
+    clientId: config.GOOGLE_CLIENT_ID, clientSecret: config.GOOGLE_CLIENT_SECRET, redirectUri,
     transporterOptions: { timeout: 15_000 },
   });
   const provider = (oauth: ReturnType<typeof client>) =>

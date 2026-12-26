@@ -276,3 +276,100 @@ test('Имитация HTTPS-прокси — фильтрация заголо�
     for (const method of ['GET', 'POST']) assert.equal((await demoCall(url, { method })).status, 404);
   }
 });
+
+test('Удалённая привязка — раздельные браузеры, подмена, повтор и конфликт владельцев (имитация Google и MAX)', testDB, async t => {
+  const { db, pool } = connectDatabase(process.env.TEST_DATABASE_URL!);
+  const first = String(randomInt(1e9, 2e9));
+  const other = String(randomInt(2e9, 3e9));
+  const subject = crypto.randomUUID();
+  const email = 'remote@example.invalid';
+  const links = mailStore(db).links(config.SESSION_SECRET);
+  t.after(async () => {
+    await db.delete(users).where(eq(users.maxId, first));
+    await links.unlink(other);
+    await pool.end();
+  });
+  let exchanges = 0;
+  const app = createMiniApp(db, config, mini, {
+    url(state) { return 'https://accounts.example.invalid/?state=' + state; },
+    async exchange(code, verifier) {
+      assert.equal(code, 'grant');
+      assert.equal(verifier.length, 43);
+      exchanges++;
+      return { subject, email, refresh: 'fixture' };
+    },
+    async revoke() { throw Error(); },
+    mailbox(token) {
+      assert.equal(token, 'fixture');
+      return {
+        async currentCursor() { return '123'; }, async profile() { throw Error(); },
+        async metadata() { throw Error(); }, async getPlainText() { throw Error(); },
+        async changes() { throw Error(); }, async list() { return { messages: [] }; },
+      };
+    },
+  });
+  await using server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const call = client(server);
+  async function login(id: string) {
+    const r = await call('/api/auth/max', { body: { initData: signLaunch(id) } });
+    return { cookie: r.cookie, csrf: r.data.csrf as string };
+  }
+  const one = await login(first);
+  const two = await login(other);
+  const api = '/api/auth/gmail';
+  const body = { action: 'start' };
+  assert.equal((await call(api, { body })).status, 401);
+  assert.equal((await call(api, { cookie: one.cookie, body })).status, 403);
+  assert.equal((await call(api, { ...one, body: { ...body, maxId: other } })).status, 400);
+  async function start(user: typeof one) {
+    const r = await call(api, { ...user, body });
+    assert.equal(r.status, 200);
+    const browser = await call(r.data.path, { omitOrigin: true });
+    assert.equal(browser.status, 302);
+    assert.match(browser.set, /__Host-google_flow=.*HttpOnly; Secure; SameSite=Lax/);
+    assert.equal((await call(r.data.path)).status, 400);
+    const state = new URL(browser.headers.location).searchParams.get('state');
+    const path = '/auth/google/callback?state=' + state + '&code=grant';
+    const external = { cookie: browser.cookie, omitOrigin: true, headers: { 'Sec-Fetch-Site': 'cross-site' } };
+    assert.equal((await call(path, one)).status, 400);
+    const result = await call(path, external);
+    assert.equal(result.status, 200);
+    assert.equal((await call(path, external)).status, 400);
+    assert.equal((await call('/api/messages', { cookie: browser.cookie })).status, 401);
+    const code = result.html.match(/class="gmail-pin">(\d{8})</)?.[1];
+    assert.ok(code);
+    return { action: 'confirm', consent: true, code };
+  }
+  const confirm = await start(one);
+  assert.equal((await call(api, { ...two, body: confirm })).status, 409);
+  assert.equal((await call('/api/account', one)).status, 409);
+  assert.equal((await call(api, { ...one, body: confirm })).status, 200);
+  assert.equal((await call(api, { ...one, body: confirm })).status, 409);
+  assert.equal((await call('/api/max', one)).data.email, email);
+  assert.equal((await call('/api/messages', one)).status, 200);
+  const conflicting = await start(two);
+  assert.equal((await call(api, { ...two, body: conflicting })).status, 409);
+  assert.equal((await call('/api/account', two)).status, 409);
+  assert.equal((await call('/api/max', one)).data.enabled, true);
+  assert.equal(exchanges, 2);
+  const cancelled = await start(two);
+  await links.unlink(other);
+  assert.equal((await call(api, { ...two, body: cancelled })).status, 409);
+  const expired = await start(two);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(600001);
+  assert.equal((await call(api, { ...two, body: expired })).status, 409);
+  assert.equal((await call('/api/account', two)).status, 409);
+});
+
+test('Google OAuth — публичный redirect URI и PKCE без сетевых запросов', async () => {
+  const { googleAccess } = await import('../src/auth/oauth.js');
+  const uri = origin + '/auth/google/callback';
+  const url = new URL(googleAccess(config, uri).url('state', 'verifier'));
+  assert.equal(url.searchParams.get('redirect_uri'), uri);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('access_type'), 'offline');
+  assert.equal(new URL(googleAccess(config).url('state', 'verifier')).searchParams.get('redirect_uri'),
+    config.GOOGLE_REDIRECT_URI);
+});

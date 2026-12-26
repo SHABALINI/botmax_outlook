@@ -479,7 +479,10 @@ const reason = new URLSearchParams(location.search).get('error');
 if (reason && mode === 'gmail') history.replaceState(null, '', '/mail');
 async function checkSession() {
   if (!mini || !account || ended || document.hidden) return;
-  try { await checkMax(); }
+  try {
+    const state = await checkMax();
+    if (!state.gmailConnected || state.needsLogin) logout('Откройте приложение заново для входа в Gmail.');
+  }
   catch (e) {
     if (e instanceof RequestError && e.code === 401) logout(e.message);
   }
@@ -488,10 +491,10 @@ if (mini) {
   document.addEventListener('visibilitychange', checkSession);
   window.setInterval(checkSession, 60000);
 }
-void run(mini ? 'Входим через MAX…' : 'Загружаем почту…', async () => {
+async function initialize() {
   if (mode === 'unconfigured') return logout('На этом сервере Gmail не настроен.');
   if (mini) {
-    await startMax();
+    if (!await startMax(() => { void run('Загружаем почту…', initialize); })) return;
     await settings();
   } else if (!demo) {
     try { await settings(); }
@@ -507,4 +510,5 @@ void run(mini ? 'Входим через MAX…' : 'Загружаем почт�
   if (!demo) prefs = withServerProfile(prefs);
   await load();
   render();
-});
+}
+void run(mini ? 'Входим через MAX…' : 'Загружаем почту…', initialize);
