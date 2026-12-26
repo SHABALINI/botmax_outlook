@@ -39,7 +39,7 @@ test('OAuth: только три scope, offline и PKCE S256', () => {
   assert.equal(query.get('access_type'), 'offline');
   assert.equal(query.get('response_type'), 'code');
   assert.equal(query.get('code_challenge_method'), 'S256');
-  assert.equal(query.get('scope'), 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly');
+  assert.equal(query.get('scope'), 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify');
 });
 
 test('state привязан к сессии, одноразовый и истекает за 10 минут', t => {
@@ -83,6 +83,7 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
   let revoked = '';
   let expired = false;
   let googleCalls = 0;
+  const marked: string[] = [];
   const router = mailRouter(store, config, {
     url: state => '/fixture?state=' + state,
     async exchange(code) {
@@ -108,6 +109,12 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
           }
           if (expired) throw { response: { status: 400, data: { error: 'invalid_grant' } } };
           return { messages: [await metadata(refresh.slice(-1) + (pageToken ?? ''))], nextPageToken: 'next' };
+        },
+        async markRead(id) {
+          if (id === 'legacy') throw { response: { status: 403, data: { error: {
+            details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+          } } } };
+          marked.push(id);
         },
         async getPlainText() { googleCalls++; return 'Синтетическое письмо'; },
       };
@@ -180,6 +187,21 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
     assert.equal(items.length, 1);
     assert.equal(items[0].externalId, 'a');
     assert.equal(items[0].text, undefined);
+    await t.test('Прочтение — только POST владельца, отказ для старого разрешения', async () => {
+      const headers = { Origin: localOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token };
+      const read = (id: string, body = {}, auth = headers) => call('/api/messages/' + id + '/read', a.cookie, auth, body);
+      assert.deepEqual(marked, []);
+      assert.equal((await read('a', {}, { ...headers, Origin: 'https://example.invalid' })).status, 403);
+      assert.equal((await read('a', {}, { ...headers, 'X-CSRF-Token': 'wrong' })).status, 403);
+      assert.equal((await read('b')).status, 404);
+      assert.equal((await read('a', { removeLabelIds: ['INBOX'] })).status, 400);
+      assert.deepEqual(marked, []);
+      assert.deepEqual(JSON.parse((await read('a')).body), { externalId: 'a', unread: false });
+      assert.deepEqual(marked, ['a']);
+      await store.save(a.owner, [{ externalId: 'legacy', subject: 'Тест', sender: 'Тест', receivedAt: new Date().toISOString() }]);
+      assert.equal((await read('legacy')).status, 409);
+      assert.equal((await call('/api/messages/legacy', a.cookie)).status, 200);
+    });
     await t.test('Категории HTTP — владелец, Origin, CSRF, строгий JSON, ручной other и сброс', async () => {
       const headers = { Origin: localOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token };
       const patch = (body: object | string, id = 'shared', cookie = a.cookie, auth = headers) =>
@@ -228,6 +250,43 @@ test('HTTP и PostgreSQL с имитацией Google: изоляция, дед�
       assert.equal((await list(a.cookie)).messages[1].categorySource, 'auto');
       const rows = await db.select().from(messages).where(eq(messages.accountId, a.owner.accountId));
       assert.ok(rows.every(row => !row.notifyPending && !row.deliveryAttempts && !row.notifiedAt));
+    });
+    await t.test('Согласие на DeepSeek по ящику, отзыв, кэш и свои письма (имитация ProxyAPI)', async t => {
+      const oldKey = process.env.PROXYAPI_API_KEY;
+      process.env.PROXYAPI_API_KEY = 'fixture';
+      t.after(() => {
+        if (oldKey === undefined) delete process.env.PROXYAPI_API_KEY;
+        else process.env.PROXYAPI_API_KEY = oldKey;
+      });
+      let calls = 0;
+      t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        return Response.json({ choices: [{ message: { content: '[0]' } }] });
+      });
+      const headers = { Origin: localOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': token };
+      const consent = (value: boolean) => call('/api/ai/consent', a.cookie, headers, { consent: value });
+      const list = async (cookie: string) => JSON.parse((await call('/api/messages', cookie)).body).messages[0];
+      const sort = (id: string) => call('/api/ai/sort', a.cookie, headers, { ids: [id],
+        groups: ['work', 'other'].map(id => ({ id, name: id, words: [], description: '' })) });
+      assert.equal((await settings(a.cookie)).aiEnabled, false);
+      assert.equal((await sort('a')).status, 403);
+      await list(a.cookie);
+      assert.equal(calls, 0);
+      assert.equal((await call('/api/ai/consent', b.cookie, headers, { consent: true })).status, 403);
+      assert.equal((await consent(true)).status, 200);
+      assert.equal((await settings(again.cookie)).aiEnabled, true);
+      assert.equal((await settings(b.cookie)).aiEnabled, false);
+      assert.equal((await list(b.cookie)).category, 'other');
+      assert.equal((await list(a.cookie)).category, 'dean');
+      assert.equal((await list(a.cookie)).category, 'dean');
+      assert.equal((await sort('b')).status, 404);
+      assert.equal(calls, 1);
+      assert.deepEqual(JSON.parse((await sort('a')).body).results, [{ id: 'a', category: 'work' }]);
+      assert.equal((await consent(false)).status, 200);
+      assert.equal((await sort('a')).status, 403);
+      await call('/api/messages?pageToken=after', a.cookie);
+      assert.equal((await list(a.cookie)).category, 'dean');
+      assert.equal(calls, 2);
     });
     const post = async (cookie: string, body: object, token?: string, origin = localOrigin) =>
       call('/api/max', cookie, { Origin: origin, 'Content-Type': 'application/json',
@@ -304,9 +363,14 @@ test('googleapis с синтетическим HTTP: профиль, тольк�
   const { gmail } = await import('googleapis/build/src/apis/gmail/index.js');
   const { GmailProvider } = await import('../src/providers/gmail.js');
   const calls: URL[] = [];
-  const api = gmail({ version: 'v1', fetchImplementation: async input => {
+  let modification: unknown;
+  const api = gmail({ version: 'v1', fetchImplementation: async (input, init) => {
     const url = new URL(input instanceof globalThis.Request ? input.url : String(input));
     calls.push(url);
+    if (url.pathname.endsWith('/modify')) {
+      modification = { method: init?.method, body: JSON.parse(String(init?.body)) };
+      return Response.json({ id: 'a' });
+    }
     if (url.pathname.endsWith('/profile')) return Response.json({ emailAddress: 'test@example.invalid' });
     if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'a' }], nextPageToken: 'two' });
     if (url.searchParams.get('format') === 'metadata') return Response.json({
@@ -328,4 +392,8 @@ test('googleapis с синтетическим HTTP: профиль, тольк�
   assert.deepEqual(calls[2]?.searchParams.getAll('metadataHeaders'), ['From', 'Subject']);
   assert.equal(await provider.getPlainText('a'), 'Здравствуйте');
   assert.equal(calls[3]?.searchParams.get('format'), 'full');
+  assert.equal(modification, undefined);
+  await provider.markRead('a');
+  assert.equal(calls[4]?.pathname, '/gmail/v1/users/me/messages/a/modify');
+  assert.deepEqual(modification, { method: 'POST', body: { removeLabelIds: ['UNREAD'] } });
 });

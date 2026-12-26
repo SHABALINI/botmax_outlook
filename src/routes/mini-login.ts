@@ -14,7 +14,7 @@ export function mountMiniLogin(router: Router, sessions: ReturnType<typeof maxSe
   links: ReturnType<typeof linkStore>, google: Access, vault: ReturnType<typeof tokenVault>, secret: string) {
   // Внешний браузер не получает сессию чтения почты. Только MAX может завершить привязку.
   const browser = new Sessions(secret, '__Host-google_flow');
-  type Flow = { maxId: string; ticket: string; expires: number };
+  type Flow = { upgradeBinding?: string; maxId: string; ticket: string; expires: number };
   type Pending = Flow & { code: string; attempts: number; subject: string; encrypted: string; email: string };
   const current = new Map<string, Flow>();
   const starts = new Map<string, Flow>();
@@ -57,17 +57,18 @@ export function mountMiniLogin(router: Router, sessions: ReturnType<typeof maxSe
   });
   router.use(sessions.router);
   const connect = z.discriminatedUnion('action', [
-    z.strictObject({ action: z.enum(['prepare', 'start']) }),
+    z.strictObject({ action: z.enum(['prepare', 'start', 'upgrade']) }),
     z.strictObject({ action: z.literal('confirm'), code: z.string().regex(/^\d{8}$/), consent: z.literal(true) }),
   ]);
   router.post('/api/auth/gmail', sessions.limit, json({ limit: '1kb' }), async (req, res) => {
     const { session, binding } = await sessions.current(req);
     if (req.get('X-CSRF-Token') !== session.csrf) return res.sendStatus(403);
-    if (binding && !binding.needsLogin) throw new LinkError('Gmail уже подключён.');
     const input = connect.safeParse(req.body);
     if (!input.success) return res.sendStatus(400);
     const { maxId } = session;
+    const active = binding && !binding.needsLogin ? binding.bindingId : undefined;
     if (input.data.action !== 'confirm') {
+      if ((input.data.action === 'upgrade') !== !!active) throw new LinkError('Проверьте подключение Gmail.');
       if (input.data.action === 'prepare' && (pending.get(maxId)?.expires ?? 0) > Date.now()) {
         return res.json({ pending: true });
       }
@@ -76,21 +77,21 @@ export function mountMiniLogin(router: Router, sessions: ReturnType<typeof maxSe
       const expires = Date.now() + 600000;
       await links.beginMini(maxId, ticket);
       pending.delete(maxId);
-      const flow = { ticket, maxId, expires };
+      const flow = { ticket, maxId, expires, ...(active && { upgradeBinding: active }) };
       current.set(maxId, flow);
       starts.set(ticket, flow);
       return res.json({ path: '/connect/google?ticket=' + ticket });
     }
     const flow = pending.get(maxId);
-    if (!flow || current.get(flow.maxId)?.ticket !== flow.ticket || flow.expires <= Date.now() || flow.code !== input.data.code) {
+    if (!flow || flow.upgradeBinding !== active || current.get(flow.maxId)?.ticket !== flow.ticket || flow.expires <= Date.now() || flow.code !== input.data.code) {
       if (flow && ++flow.attempts >= 5) pending.delete(maxId);
       throw new LinkError('Код неверен или устарел. Проверьте код или начните вход заново.');
     }
     pending.delete(maxId);
     const { ticket, subject, encrypted, email } = flow;
-    const cursor = await google.mailbox(vault.decrypt(encrypted, subject)).currentCursor();
+    const cursor = active ? undefined : await google.mailbox(vault.decrypt(encrypted, subject)).currentCursor();
     if ((await sessions.current(req)).session !== session) throw new LinkError();
-    session.owner = await links.finishMini(maxId, ticket, subject, email, encrypted, cursor);
+    session.owner = await links.finishMini(maxId, ticket, subject, email, encrypted, cursor, active);
     res.json({ ok: true });
   });
 }

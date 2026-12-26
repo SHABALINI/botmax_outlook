@@ -93,7 +93,7 @@ export function linkStore(db: Database, secret: string) {
         await tx.insert(requests).values(values).onConflictDoUpdate({ target: requests.maxId, set: values });
       });
     },
-    finishMini(maxId: string, ticket: string, subject: string, email: string, encrypted: string, cursor: string) {
+    finishMini(maxId: string, ticket: string, subject: string, email: string, encrypted: string, cursor: string | undefined, upgradeBinding?: string) {
       return change(db, async tx => {
         const [valid] = await tx.delete(requests).where(and(eq(requests.maxId, maxId),
           eq(requests.digest, digest(ticket)), gt(requests.expiresAt, sql`clock_timestamp()`))).returning();
@@ -102,6 +102,15 @@ export function linkStore(db: Database, secret: string) {
           .innerJoin(users, eq(users.id, accounts.userId))
           .where(and(eq(accounts.provider, 'gmail'), eq(accounts.subject, subject))).for('update');
         const [bound] = await tx.select().from(users).where(eq(users.maxId, maxId));
+        // При расширении разрешений меняется только токен того же Gmail.
+        if (upgradeBinding) {
+          if (!existing || existing.user.maxId !== maxId || existing.account.bindingId !== upgradeBinding ||
+              !existing.account.linkId || existing.account.needsLogin) throw invalid();
+          const { userId, id: accountId, bindingId } = existing.account;
+          await tx.update(accounts).set({ encryptedRefreshToken: encrypted, email }).where(eq(accounts.id, accountId));
+          return { userId, accountId, bindingId, needsLogin: false, notificationsEnabled: existing.user.notificationsEnabled };
+        }
+        if (!cursor) throw invalid();
         if ((bound && bound.id !== existing?.user.id) ||
             (existing?.user.maxId && (existing.user.maxId !== maxId || !existing.account.needsLogin))) {
           throw new LinkError('Проверьте выбранный Gmail и текущую привязку в /status. Для смены используйте /unlink.');

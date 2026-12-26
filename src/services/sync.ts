@@ -41,11 +41,11 @@ export function syncAccount(db: Database, id: string, mailbox: Mailbox, signal: 
       return;
     }
     if (signal.aborted) return;
-    const [valid] = await tx.select({ id: accounts.id }).from(accounts).where(current).for('update');
+    const [valid] = await tx.select({ aiEnabled: accounts.aiEnabled }).from(accounts).where(current).for('update');
     if (!valid) return;
     const since = account.initializedAt.getTime();
     const recent = result.messages.filter(m => Date.parse(m.receivedAt) >= since);
-    await saveMessages(tx, id, recent, 'history');
+    await saveMessages(tx, id, recent, 'history', valid.aiEnabled);
     await tx.update(accounts).set({ syncCursor: result.cursor, syncFailures: 0, syncAfter: null,
       ...result.reset && { initializedAt: new Date() } }).where(current);
   });

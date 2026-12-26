@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, defaults, parseSender, removeGroup, select } from '../frontend/inbox.js';
+import { classify, predictions, defaults, parseSender, removeGroup, select } from '../frontend/inbox.js';
 import { sampleInbox } from '../frontend/sample.js';
 
 test('Правила профиля, приоритет отправителя, ручная правка и удаление категории', () => {
@@ -44,4 +44,14 @@ test('Категория сервера приоритетна для почты
   const again = withServerProfile(prefs);
   assert.equal(again.active, 'study');
   assert.equal(again.profiles.length, 4);
+});
+
+test('Ответ ИИ действует в выбранном профиле и уступает ручной правке', () => {
+  const [study, work] = defaults().profiles;
+  const mail = sampleInbox()[2]!;
+  predictions.set(study!, new Map([[mail.externalId, 'events']]));
+  assert.equal(classify(study!, mail).id, 'events');
+  assert.equal(classify(work!, mail).id, 'other');
+  study!.overrides[mail.externalId] = 'other';
+  assert.equal(classify(study!, mail).id, 'other');
 });

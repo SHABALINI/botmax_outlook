@@ -27,7 +27,7 @@ export function googleAccess(config: Config, redirectUri: string = config.GOOGLE
     url(state: string, verifier: string) {
       const url = new URL(client().generateAuthUrl({
         access_type: 'offline', prompt: 'consent', state,
-        scope: ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/gmail.readonly'],
+        scope: ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/gmail.modify'],
         code_challenge: createHash('sha256').update(verifier).digest('base64url'),
       }));
       url.searchParams.set('code_challenge_method', 'S256');

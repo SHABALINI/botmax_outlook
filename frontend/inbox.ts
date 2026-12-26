@@ -1,4 +1,4 @@
-import { categoryNames, type MailMetadata } from '../shared/types/mail.js';
+import { categoryDescriptions, categoryNames, type MailMetadata } from '../shared/types/mail.js';
 
 export const colors = { blue: 'Голубой', green: 'Зелёный', orange: 'Оранжевый', purple: 'Фиолетовый',
   pink: 'Розовый', gray: 'Серый' };
@@ -43,7 +43,8 @@ export function defaults(): Preferences {
 // Сохраняем старые пользовательские правила отдельно. Список сервера не настраивается в браузере.
 export function withServerProfile(prefs: Preferences): Preferences {
   const groups = defaults().profiles[0]!.groups.map(item => ({
-    ...item, words: [], name: categoryNames[item.id as keyof typeof categoryNames],
+    ...item, words: [], description: categoryDescriptions[item.id as keyof typeof categoryDescriptions],
+    name: categoryNames[item.id as keyof typeof categoryNames],
   }));
   const server = { id: 'server', name: 'Почта MAX', groups, overrides: {} };
   const local = prefs.profiles.filter(p => p.id !== server.id);
@@ -67,6 +68,9 @@ export function preferences(key: string, demo: boolean): Preferences {
 
 export const normalize = (text: string) => text.trim().toLowerCase().replaceAll('ё', 'е');
 
+// Ответы для пользовательских профилей живут только до закрытия страницы.
+export const predictions = new WeakMap<Profile, Map<string, string>>();
+
 export function classify(profile: Profile, mail: MailMetadata) {
   if (profile.id === 'server') {
     return profile.groups.find(g => g.id === mail.category) ?? profile.groups.find(g => g.id === 'other')!;
@@ -74,6 +78,9 @@ export function classify(profile: Profile, mail: MailMetadata) {
   const override = profile.overrides[mail.externalId];
   const manual = profile.groups.find(g => g.id === override);
   if (manual) return manual;
+  const predicted = predictions.get(profile)?.get(mail.externalId);
+  const automatic = profile.groups.find(g => g.id === predicted);
+  if (automatic) return automatic;
   const sender = normalize(mail.sender);
   const subject = normalize(mail.subject);
   // Сначала отправитель, затем тема. При совпадении приоритет у более точной фразы.

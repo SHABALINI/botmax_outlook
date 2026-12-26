@@ -36,16 +36,20 @@ export function mailStore(db: Database) {
       const [row] = await db.select().from(accounts).where(owned(owner));
       return row;
     },
+    async setAI(owner: Owner, aiEnabled: boolean) {
+      const [updated] = await db.update(accounts).set({ aiEnabled }).where(owned(owner)).returning({ id: accounts.id });
+      if (!updated) throw new LinkError('Связь с почтой изменилась.', 401);
+    },
     async save(target: string | Owner, items: MailMetadata[]) {
       const accountId = typeof target === 'string' ? target : target.accountId;
       if (!items.length) return [];
       return db.transaction(async tx => {
         // Как в History, берём блокировку аккаунта до строк писем (включая проверку FK).
-        const [account] = await tx.select({ id: accounts.id }).from(accounts)
+        const [account] = await tx.select({ id: accounts.id, aiEnabled: accounts.aiEnabled }).from(accounts)
           .where(typeof target === 'string' ? eq(accounts.id, accountId) : owned(target)).for('share');
         if (!account && typeof target !== 'string') throw new LinkError('Связь с почтой изменилась.', 401);
         if (!account) throw new Error('Аккаунт отключён');
-        return saveMessages(tx, accountId, items, 'list');
+        return saveMessages(tx, accountId, items, 'list', account.aiEnabled);
       });
     },
     async saved(owner: Owner, ids: string[]) {

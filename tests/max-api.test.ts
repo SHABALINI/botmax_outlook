@@ -1,3 +1,4 @@
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { randomInt } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { users } from '../src/database/schema.js';
@@ -29,11 +30,14 @@ function client(server: Server) {
         ...(csrf && { 'X-CSRF-Token': csrf }), ...headers } });
     req.end(body && JSON.stringify(body));
     const [res] = await once(req, 'response');
-    let raw = '';
-    for await (const chunk of res) raw += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of res) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    const encoding = res.headers['content-encoding'];
+    const raw = (encoding === 'br' ? brotliDecompressSync(bytes) : encoding === 'gzip' ? gunzipSync(bytes) : bytes).toString();
     const set = res.headers['set-cookie']?.[0] ?? '';
     const data = res.headers['content-type']?.includes('application/json') ? JSON.parse(raw) : {};
-    return { html: res.headers['content-type']?.includes('text/html') ? raw : '', status: res.statusCode, cookie: set.split(';')[0] as string, set, data, headers: res.headers };
+    return { raw, html: res.headers['content-type']?.includes('text/html') ? raw : '', status: res.statusCode, cookie: set.split(';')[0] as string, set, data, headers: res.headers };
   };
 }
 
@@ -119,6 +123,7 @@ test('Имитации Bridge и Gmail — два владельца, почта
     await links.confirm(owner, 'fixture', ticket, '100');
   }
   let revoked = false;
+  const marked: string[] = [];
   let onRead: (() => Promise<void>) | undefined;
   const app = createMiniApp(db, config, mini, {
     url() { throw Error(); }, async exchange() { throw Error(); }, async revoke() { throw Error(); },
@@ -132,6 +137,7 @@ test('Имитации Bridge и Gmail — два владельца, почта
           if (revoked) throw { response: { status: 400, data: { error: 'invalid_grant' } } };
           return { messages: [await metadata('shared'), await metadata(name + (pageToken ?? ''))], nextPageToken: 'next' };
         },
+        async markRead(id) { marked.push(name + '/' + id); },
         async getPlainText() { await onRead?.(); return 'Тест ' + name; },
       };
     },
@@ -183,6 +189,11 @@ test('Имитации Bridge и Gmail — два владельца, почта
   assert.equal(saved.data.messages[0].category, 'events');
   assert.equal((await call(detail, one)).data.text, 'Тест a');
   assert.equal((await call(detail, two)).data.text, 'Тест b');
+  assert.deepEqual(marked, []);
+  assert.equal((await call(detail + '/read', { ...one, csrf: two.csrf, body: {} })).status, 403);
+  assert.equal((await call(messages + '/b/read', { ...one, body: {} })).status, 404);
+  assert.equal((await call(detail + '/read', { ...one, body: {} })).data.unread, false);
+  assert.deepEqual(marked, ['a/shared']);
   assert.equal((await call(detail, two)).data.categorySource, 'auto');
   assert.equal((await call(detail + '/category', { ...patch, body: { category: null } })).data.categorySource, 'auto');
   const settings = (await call(max, one)).data;
@@ -261,6 +272,21 @@ test('Имитация HTTPS-прокси — фильтрация заголо�
   assert.ok(home.html.includes('https://st.max.ru/js/max-web-app.js'));
   assert.ok(!home.html.includes('data-mode="demo"') && !home.html.includes(mini.MAX_BOT_TOKEN));
   assert.ok(home.headers['content-security-policy'].includes('https://st.max.ru/js/max-web-app.js'));
+  assert.ok(home.headers['content-security-policy'].includes('frame-ancestors https://web.max.ru'));
+  for (const [path, type] of [['/', 'text/html'], ['/assets/mail.js', 'javascript'], ['/assets/mail.css', 'text/css']] as const) {
+    const plain = await call(path);
+    for (const encoding of ['br', 'gzip']) {
+      const response = await call(path, { headers: { 'Accept-Encoding': encoding } });
+      assert.equal(response.headers['content-encoding'], encoding);
+      assert.ok(response.headers['content-type'].includes(type));
+      assert.equal(response.raw, plain.raw);
+      assert.ok(Number(response.headers['content-length']) < Buffer.byteLength(plain.raw));
+    }
+  }
+  assert.equal((await call('/api/messages', { headers: { 'Accept-Encoding': 'br' } })).headers['content-encoding'], undefined);
+  for (const path of ['/api/ai/consent', '/api/ai/sort']) {
+    assert.equal((await call(path, { body: {} })).status, 401);
+  }
   assert.equal((await call('/', { headers: { Host: 'fake.invalid' } })).status, 404);
   for (const url of ['/demo', '/health', '/status', '/mail', '/auth/google', '/auth/google/callback',
     '/.env', '/src/server.ts', '/package.json', '/assets/app.js', '/api/../health', '/api/messages%2Ftest']) {
@@ -290,20 +316,21 @@ test('Удалённая привязка — раздельные браузе�
     await pool.end();
   });
   let exchanges = 0;
+  let selectedSubject = subject;
   const app = createMiniApp(db, config, mini, {
     url(state) { return 'https://accounts.example.invalid/?state=' + state; },
     async exchange(code, verifier) {
       assert.equal(code, 'grant');
       assert.equal(verifier.length, 43);
       exchanges++;
-      return { subject, email, refresh: 'fixture' };
+      return { subject: selectedSubject, email, refresh: 'fixture' };
     },
     async revoke() { throw Error(); },
     mailbox(token) {
       assert.equal(token, 'fixture');
       return {
         async currentCursor() { return '123'; }, async profile() { throw Error(); },
-        async metadata() { throw Error(); }, async getPlainText() { throw Error(); },
+        async markRead() { throw Error(); }, async metadata() { throw Error(); }, async getPlainText() { throw Error(); },
         async changes() { throw Error(); }, async list() { return { messages: [] }; },
       };
     },
@@ -322,8 +349,8 @@ test('Удалённая привязка — раздельные браузе�
   assert.equal((await call(api, { body })).status, 401);
   assert.equal((await call(api, { cookie: one.cookie, body })).status, 403);
   assert.equal((await call(api, { ...one, body: { ...body, maxId: other } })).status, 400);
-  async function start(user: typeof one) {
-    const r = await call(api, { ...user, body });
+  async function start(user: typeof one, action = 'start') {
+    const r = await call(api, { ...user, body: { action } });
     assert.equal(r.status, 200);
     const browser = await call(r.data.path, { omitOrigin: true });
     assert.equal(browser.status, 302);
@@ -353,6 +380,15 @@ test('Удалённая привязка — раздельные браузе�
   assert.equal((await call('/api/account', two)).status, 409);
   assert.equal((await call('/api/max', one)).data.enabled, true);
   assert.equal(exchanges, 2);
+  const before = (await call('/api/max', one)).data;
+  selectedSubject = crypto.randomUUID();
+  const wrong = await start(one, 'upgrade');
+  assert.equal((await call(api, { ...one, body: wrong })).status, 409);
+  selectedSubject = subject;
+  const renew = await start(one, 'upgrade');
+  assert.equal((await call(api, { ...one, body: renew })).status, 200);
+  assert.equal((await call('/api/max', one)).data.linkId, before.linkId);
+  assert.equal((await call(api, { ...one, body: renew })).status, 409);
   const cancelled = await start(two);
   await links.unlink(other);
   assert.equal((await call(api, { ...two, body: cancelled })).status, 409);

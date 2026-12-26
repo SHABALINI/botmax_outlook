@@ -1,4 +1,4 @@
-import { categories, type Category } from '../../shared/types/mail.js';
+import { categories, categoryDescriptions, categoryNames, type Category } from '../../shared/types/mail.js';
 
 export { categoryNames } from '../../shared/types/mail.js';
 
@@ -28,6 +28,10 @@ const phrases = categories.flatMap(category => rules[category].map(rule => {
   const phrase = rule.replace(/\*$/, '');
   return { category, length: phrase.length, pattern: ' ' + phrase + (rule.endsWith('*') ? '' : ' ') };
 })).sort((a, b) => b.length - a.length);
+
+export const serverGroups = categories.map(id => ({
+  id, name: categoryNames[id], description: categoryDescriptions[id], words: rules[id],
+}));
 
 export const classify: Classify = ({ sender, subject }) => {
   for (const header of [sender, subject]) {

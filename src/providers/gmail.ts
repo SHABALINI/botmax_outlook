@@ -95,6 +95,12 @@ export class GmailProvider implements MailProvider {
     return { mail, labels: data.labelIds ?? [] };
   }
 
+  async markRead(id: string) {
+    await this.api.users.messages.modify({
+      userId: 'me', id, fields: 'id', requestBody: { removeLabelIds: ['UNREAD'] },
+    });
+  }
+
   async getPlainText(id: string) {
     const { data } = await this.api.users.messages.get({ userId: 'me', id, format: 'full', fields: 'payload' });
     const text = data.payload && await readText(data.payload, async attachmentId => {

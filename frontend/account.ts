@@ -1,7 +1,7 @@
 import type { MailError } from '../shared/types/mail.js';
 import { openOutside, bridge, byId, confirmAction, modal, showDialog, toast } from './ui.js';
 
-export type Settings = { email: string; csrf: string; preferencesKey: string; maxId?: string | null;
+export type Settings = { aiEnabled: boolean; aiAvailable: boolean; email: string; csrf: string; preferencesKey: string; maxId?: string | null;
   linkId: string | null; enabled: boolean; needsLogin: boolean };
 export class RequestError extends Error {
   constructor(readonly code: number, message: string) { super(message); }

@@ -36,6 +36,13 @@
       "when": 1798239241790,
       "tag": "0004_max_launches",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798272703592,
+      "tag": "0005_proxyapi",
+      "breakpoints": true
     }
   ]
 }

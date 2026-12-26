@@ -54,6 +54,7 @@ export const modal = byId<HTMLDialogElement>('modal');
 export const choices = byId('choices');
 export const bridge = () => (window as Window & { WebApp?: {
   initData?: string;
+  ready?(): void;
   BackButton?: { show(): void; hide(): void; onClick(cb: () => void): void };
   openLink(url: string): void;
 } }).WebApp;
@@ -91,7 +92,7 @@ export function navigation(back: () => void, nested: () => boolean) {
 export function showDialog(title: string, content = 'choices') {
   byId('modal-title').textContent = title;
   choices.replaceChildren();
-  for (const id of ['choices', 'filter-form', 'editor', 'max', 'confirm', 'modal-error']) byId(id).hidden = id !== content;
+  for (const id of ['choices', 'filter-form', 'editor', 'max', 'upgrade', 'confirm', 'modal-error']) byId(id).hidden = id !== content;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }

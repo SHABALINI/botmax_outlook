@@ -50,7 +50,7 @@
         <button type="button" class="soft" id="gmail-retry">Начать заново</button>
       </form>
       <% } %>
-      <p class="hint">Только чтение. Ассистент не меняет письма и не отмечает их прочитанными в Gmail.</p>
+      <p class="hint">При открытии письма Ассистент отмечает его прочитанным в Gmail. Для этого Google запросит доступ на изменение почты. Ассистент не отправляет и не удаляет письма.</p>
     </section>
     <div id="inbox" hidden>
       <div class="search-bar panel" role="search">
@@ -94,6 +94,9 @@
         <button class="setting" id="alerts">
           <i data-icon="bell"></i><span class="copy"><strong>Уведомления в MAX</strong><span id="alert-state"></span></span><i data-icon="right"></i>
         </button>
+        <button class="setting" id="ai-sort" hidden>
+          <span class="copy"><strong>Сортировка с ИИ</strong><span id="ai-state"></span></span><i data-icon="right"></i>
+        </button>
         <a class="setting" id="connect" href="/mail" hidden><i data-icon="mail"></i>Подключить Gmail<i data-icon="right"></i></a>
         <button id="sign-out" class="setting" hidden><i data-icon="unlink"></i>Выйти из приложения</button>
         <button id="disconnect" class="setting danger-text" hidden><i data-icon="unlink"></i>Отключить почту</button>
@@ -118,6 +121,10 @@
           <span class="copy"><strong id="sender" dir="auto"></strong><span id="address"></span></span>
           <time id="date"></time>
         </div>
+        <div id="read-status" role="status" hidden>
+          <p class="hint" id="read-notice"></p>
+          <button class="text-btn" id="read-retry">Повторить</button>
+        </div>
         <div id="body" dir="auto"></div>
       </article>
     </div>
@@ -134,7 +141,7 @@
       <label>Название<input name="category" required maxlength="30" autocomplete="off" placeholder="Например, Практика"></label>
       <label>Описание<textarea name="description" maxlength="180" rows="2" placeholder="Какие письма здесь собирать"></textarea></label>
       <label>Ключевые слова<textarea name="words" maxlength="500" rows="2" placeholder="практика, стажировка, отчёт"></textarea></label>
-      <p class="hint">Через запятую. Сначала проверяем отправителя, затем тему.</p>
+      <p class="hint">Разделяйте слова запятыми. При включённой сортировке с ИИ DeepSeek учитывает также название и описание категории.</p>
       <fieldset><legend>Цвет</legend><div id="palette"></div></fieldset>
       <button class="primary" type="submit">Сохранить</button>
       <button class="danger-text" type="button" id="delete">Удалить категорию</button>
@@ -168,6 +175,12 @@
         <button class="danger-text" id="max-unlink">Отвязать MAX</button>
       </div>
     </section>
+    <form id="upgrade" hidden>
+      <p>Войдите в тот же Gmail во внешнем браузере и разрешите изменение почты для отметки прочтения. Введите код со страницы Google-входа.</p>
+      <button type="button" class="soft" id="upgrade-open">Открыть Google</button>
+      <label>Код из браузера<input id="upgrade-pin" inputmode="numeric" required pattern="[0-9]{8}" maxlength="8" autocomplete="off"></label>
+      <button class="primary">Обновить доступ</button>
+    </form>
     <div id="confirm" hidden>
       <p></p>
       <button id="approve"></button>

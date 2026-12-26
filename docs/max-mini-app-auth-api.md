@@ -61,6 +61,7 @@ Bridge рекомендует час. Для первого обмена зде�
 | GET /api/account | `{"email":"student@example.invalid"}` |
 | GET /api/messages | До десяти INBOX, поля категорий и unread. Дальше `/api/messages?pageToken=next` с кодированием полученного nextPageToken |
 | GET /api/messages/demo-1 | Метаданные и text ранее полученного письма владельца. Текст выводить через textContent |
+| POST /api/messages/demo-1/read | После отображения текста отправить `{}`. Снимает только UNREAD у этого сообщения. При успехе ответ `{"externalId":"demo-1","unread":false}` |
 | POST /api/messages/saved | `{"ids":["demo-1"]}` от 1 до 300 ID, до 48 КиБ. Только найденные метаданные текущего владельца |
 | PATCH /api/messages/demo-1/category | `{"category":"education"}` или `{"category":null}` для сброса, до 1 КиБ |
 | GET /api/max | email, enabled, linkId, needsLogin, csrf, preferencesKey. Без MAX ID. linkId обозначает версию настроек |
@@ -110,6 +111,8 @@ await change(session, 'POST', '/api/auth/logout', {});
 | 503 | Временная недоступность. Предложить повтор позже |
 
 ## Подключение Gmail и повторный вход Google
+
+При HTTP 409 из-за старого разрешения Gmail отправьте `{"action":"upgrade"}` в POST /api/auth/gmail с Origin и CSRF. Откройте полученный путь во внешнем браузере и подтвердите код через confirm, как при первом подключении. Допускается только тот же Google-аккаунт при неизменной привязке. Курсор и настройка уведомлений сохраняются. После подтверждения повторите POST для отметки прочтения.
 
 Для `gmailConnected: false` или `needsLogin: true` используйте следующие маршруты. Все POST требуют текущую сессию MAX, точный Origin и X-CSRF-Token. ID пользователя определяется только по подписанному запуску.
 

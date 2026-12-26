@@ -1,4 +1,3 @@
-import { get } from 'node:https';
 import { miniConfig } from './auth/mini-config.js';
 
 // Проверяем только собственное приложение без cookie, токена бота, initData и почты.
@@ -7,19 +6,18 @@ export async function checkMini(origin: string) {
   if (!base.success) throw new Error('Укажите HTTPS origin без пути и порта.');
   const check = async (path: string, status: number, pattern?: string) => {
     // Повторяем только сетевой сбой конкретного запроса. Не следуем за редиректами.
-    const probe = () => new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
-      get(base.data + path, {
-        signal: AbortSignal.timeout(25000), headers: { 'Cache-Control': 'no-cache' },
-      }, response => {
-        let body = '';
-        response.setEncoding('utf8');
-        response.on('data', chunk => {
-          if (pattern && body.length < 256000) body += chunk;
-        });
-        response.once('error', reject);
-        response.once('end', () => resolve({ status: response.statusCode, body }));
-      }).once('error', reject);
-    });
+    const probe = async () => {
+      const response = await fetch(base.data + path, {
+        signal: AbortSignal.timeout(25000), redirect: 'manual',
+        headers: { 'Cache-Control': 'no-cache', 'Accept-Encoding': 'br, gzip' },
+      });
+      let body = '';
+      const decoder = new TextDecoder();
+      for await (const chunk of response.body ?? []) {
+        if (pattern && body.length < 256000) body += decoder.decode(chunk, { stream: true });
+      }
+      return { status: response.status, body: body + decoder.decode() };
+    };
     const response = await probe().catch(probe).catch(() => {
       throw new Error('Нет ответа по HTTPS для ' + path);
     });

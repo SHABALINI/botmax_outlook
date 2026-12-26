@@ -9,6 +9,14 @@ export const categoryNames = {
   other: 'Прочее',
 } as const satisfies Record<Category, string>;
 
+export const categoryDescriptions = {
+  dean: 'Официальные распоряжения, справки, отчисление и зачисление студентов',
+  education: 'Расписание занятий, контрольные работы, пересдачи и курсовые проекты',
+  events: 'Студенческие встречи, олимпиады, конкурсы и соревнования',
+  lms: 'Оценки, тестирование и сообщения учебной платформы',
+  other: 'Письма, которые не подошли к другим категориям',
+} as const satisfies Record<Category, string>;
+
 export type MailCategory = {
   category: Category;
   automaticCategory: Category;

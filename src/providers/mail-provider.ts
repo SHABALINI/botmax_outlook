@@ -13,5 +13,6 @@ export interface MailProvider {
     nextPageToken?: string;
     nextCursor?: string;
   }>;
+  markRead(externalId: string): Promise<void>;
   getPlainText(externalId: string): Promise<string>;
 }

@@ -1,9 +1,9 @@
 import './mail.css';
 import type { MailCategory, MailDetail, MailMetadata, MailPage } from '../shared/types/mail.js';
 import { accountControls, checkMax, endSession, mini, startMax, message, request, RequestError, type Settings } from './account.js';
-import { classify, dayStart, parseSender, preferences, select, withServerProfile, type Filter, type Group, type Period, type Preferences } from './inbox.js';
+import { predictions, classify, dayStart, parseSender, preferences, select, withServerProfile, type Filter, type Group, type Period, type Preferences } from './inbox.js';
 import { chooseProfile, renderRules } from './profiles.js';
-import { byId, choices, confirmAction, copy, el, icon, modal, navigation, openOutside, showDialog, toast } from './ui.js';
+import { bridge, byId, choices, confirmAction, copy, el, icon, modal, navigation, openOutside, showDialog, toast } from './ui.js';
 
 const mode = document.body.dataset.mode;
 const demo = mode === 'demo';
@@ -81,6 +81,10 @@ function renderAccount() {
   byId('alert-state').textContent = demo ? (alerts() ? 'Включены · Демо' : 'На паузе · Демо') :
     account?.needsLogin ? 'Требуется вход в Gmail' : !account?.linkId ? 'Подключить по коду' :
       alerts() ? 'Включены' : 'На паузе';
+  byId('ai-sort').hidden = !account;
+  byId('ai-state').textContent = account?.aiEnabled
+    ? (account.aiAvailable ? 'DeepSeek · Включена' : 'ИИ недоступен · Согласие можно отозвать')
+    : account?.aiAvailable ? 'Выключена · Какие данные получит ИИ?' : 'Выключена · Сервер не настроен';
   byId('disconnect').hidden = demo || mini;
   byId('sign-out').hidden = !mini;
   byId('connect').hidden = !demo;
@@ -116,6 +120,58 @@ async function run(label: string, task: () => Promise<void>) {
   }
 }
 
+byId('ai-sort').onclick = () => {
+  if (!account) return;
+  const enable = !account.aiEnabled;
+  const disclosure = 'DeepSeek через ProxyAPI получит имя и адрес отправителя, тему письма, а также названия, описания и ключевые слова категорий. Текст письма и вложения не передаются.';
+  if (enable && !account.aiAvailable) {
+    confirmAction('Сортировка с ИИ недоступна', 'Администратору нужно проверить настройки ProxyAPI. ' + disclosure,
+      'Понятно', () => {});
+    return;
+  }
+  confirmAction(enable ? 'Включить сортировку с ИИ?' : 'Отключить сортировку с ИИ?',
+    enable ? disclosure + ' Это касается новых писем и писем при загрузке списка во всех профилях этого ящика. Отключить ИИ можно в настройках.'
+      : 'Новые данные больше не будут передаваться в DeepSeek через ProxyAPI. Уже назначенные серверные категории сохранятся.',
+    enable ? 'Разрешить и включить' : 'Отключить', () => {
+      void run('Меняем настройки…', async () => {
+        try {
+          const result = await request<{ aiEnabled: boolean }>('/api/ai/consent', account!.csrf, { consent: enable });
+          account!.aiEnabled = result.aiEnabled;
+          renderAccount();
+          toast(enable ? 'Сортировка с ИИ включена' : 'Сортировка с ИИ отключена');
+          if (enable) await load();
+          else for (const item of prefs.profiles) predictions.delete(item);
+        } catch (e) {
+          if (e instanceof RequestError && e.code === 401) throw e;
+          toast(message(e));
+        }
+      });
+    });
+};
+
+async function sortProfile() {
+  const current = profile();
+  if (!account?.aiEnabled || !account.aiAvailable || current.id === 'server') return;
+  const cache = predictions.get(current) ?? new Map<string, string>();
+  predictions.set(current, cache);
+  const groups = current.groups.map(({ id, name, description, words }) => ({ id, name, description, words }));
+  const ids = [...new Set([...rows, ...saved].map(item => item.externalId))]
+    .filter(id => !current.overrides[id] && !cache.has(id));
+  try {
+    for (let i = 0; i < ids.length; i += 20) {
+      if (!account?.aiEnabled || current !== profile() || cache !== predictions.get(current)) return;
+      const { results } = await request<{ results: { id: string; category: string }[] }>('/api/ai/sort',
+        account.csrf, { groups, ids: ids.slice(i, i + 20) });
+      for (const item of results) cache.set(item.id, item.category);
+    }
+    if (!ended && current === profile() && ids.length) render();
+  } catch (e) {
+    if (ended) return;
+    if (e instanceof RequestError && e.code === 401) return logout(e.message);
+    toast('Сортировка с ИИ недоступна. Используем правила.');
+  }
+}
+
 async function load(more = false) {
   if (demo) {
     const { sampleInbox } = await import('./sample.js');
@@ -129,6 +185,7 @@ async function load(more = false) {
     cursor = page.nextPageToken;
   }
   renderList();
+  void sortProfile();
 }
 
 async function loadSaved() {
@@ -139,6 +196,7 @@ async function loadSaved() {
     saved.push(...page.messages);
   }
   renderList();
+  void sortProfile();
 }
 
 function setStar(button: HTMLElement, id: string) {
@@ -266,7 +324,7 @@ function render() {
     else button.removeAttribute('aria-current');
   }
   renderAccount();
-  if (tab === 'settings') renderRules(profile(), () => { persist(); render(); });
+  if (tab === 'settings') renderRules(profile(), () => { predictions.delete(profile()); persist(); render(); void sortProfile(); });
   else if (reading) renderCategory(reading);
   else renderList();
   syncBack();
@@ -337,6 +395,57 @@ function applyCategory(mail: MailMetadata, result: Partial<MailCategory>) {
   if (reading === mail) renderCategory(mail);
 }
 
+async function updateAccess(mail: MailMetadata) {
+  if (!mini) return openOutside('/auth/google?reauth=1');
+  const api = '/api/auth/gmail';
+  try {
+    const { path } = await request<{ path: string }>(api, account!.csrf, { action: 'upgrade' });
+    if (reading !== mail || ended) return;
+    showDialog('Обновить доступ к Gmail', 'upgrade');
+    const pin = byId<HTMLInputElement>('upgrade-pin');
+    const form = byId<HTMLFormElement>('upgrade');
+    pin.value = '';
+    byId('upgrade-open').onclick = () => openOutside(path);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const submit = form.querySelector('button.primary') as HTMLButtonElement;
+      submit.disabled = true;
+      try {
+        await request(api, account!.csrf, { action: 'confirm', code: pin.value, consent: true });
+        pin.value = '';
+        modal.close();
+        if (reading === mail) void markRead(mail);
+      } catch (e) {
+        byId('modal-error').hidden = false;
+        byId('modal-error').textContent = message(e);
+      } finally { submit.disabled = false; }
+    };
+  } catch (e) { toast(message(e)); }
+}
+
+async function markRead(mail: MailMetadata) {
+  if (!account || mail.unread === false) return;
+  const notice = byId('read-status');
+  notice.hidden = true;
+  try {
+    // После показа текста запрос должен завершиться даже при быстром возврате в список.
+    await request('/api/messages/' + encodeURIComponent(mail.externalId) + '/read', account.csrf, {});
+    for (const item of [mail, ...rows, ...saved]) {
+      if (item.externalId === mail.externalId) item.unread = false;
+    }
+    if (!reading && tab !== 'settings') renderList();
+  } catch (e) {
+    if (ended || reading !== mail) return;
+    const upgrade = e instanceof RequestError && e.code === 409;
+    notice.hidden = false;
+    byId('read-notice').textContent = upgrade ? 'Чтобы отмечать письма прочитанными, разрешите изменение почты в Google.'
+      : 'Не удалось отметить письмо прочитанным. ' + message(e);
+    const retry = byId('read-retry');
+    retry.textContent = upgrade ? 'Обновить доступ к Gmail' : 'Повторить';
+    retry.onclick = () => upgrade ? updateAccess(mail) : markRead(mail);
+  }
+}
+
 async function loadDetail(mail: MailMetadata) {
   detailRequest?.abort();
   detailRequest = new AbortController();
@@ -352,6 +461,7 @@ async function loadDetail(mail: MailMetadata) {
     if (signal.aborted) return;
     applyCategory(mail, detail);
     body.textContent = detail.text || 'В письме нет текста.';
+    void markRead(mail);
   } catch (e) {
     if (signal.aborted) return;
     if (ended) return;
@@ -370,6 +480,8 @@ function openReader(mail: MailMetadata) {
   if (busy) return;
   priorScroll = window.scrollY;
   reading = mail;
+  byId('read-status').hidden = true;
+  byId('read-retry').onclick = null;
   history.pushState({ reader: true }, '');
   const sender = parseSender(mail.sender);
   byId('subject').textContent = mail.subject;
@@ -436,6 +548,7 @@ byId('choose-profile').onclick = byId('profile').onclick = () => chooseProfile(p
   filter.group = 'all';
   persist();
   render();
+  void sortProfile();
 }, account?.email);
 search.oninput = () => { filter.query = search.value; renderList(); };
 byId('clear').onclick = () => { search.value = filter.query = ''; renderList(); search.focus(); };
@@ -472,7 +585,7 @@ window.addEventListener('pageshow', event => { if (event.persisted) location.rel
 const errors: Record<string, string> = {
   state: 'Ссылка для входа устарела или уже использована. Начните заново.',
   denied: 'Вы отменили подключение Gmail.',
-  oauth: 'Не удалось подтвердить доступ. Разрешите чтение Gmail и повторите вход.',
+  oauth: 'Не удалось подтвердить доступ. Разрешите чтение и изменение почты Gmail и повторите вход.',
   refresh: 'Google не предоставил постоянный доступ. Повторите вход с подтверждением разрешений.',
 };
 const reason = new URLSearchParams(location.search).get('error');
@@ -488,6 +601,8 @@ async function checkSession() {
   }
 }
 if (mini) {
+  // Сообщаем клиенту MAX о готовности интерфейса до долгих запросов к Gmail.
+  try { bridge()?.ready?.(); } catch { /* Старые клиенты могут не поддерживать WebAppReady. */ }
   document.addEventListener('visibilitychange', checkSession);
   window.setInterval(checkSession, 60000);
 }

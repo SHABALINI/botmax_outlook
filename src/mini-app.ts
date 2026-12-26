@@ -1,6 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
-import express from 'express';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { brotliCompress, constants, gzip } from 'node:zlib';
+import express, { type Request, type Response } from 'express';
 import type { z } from 'zod';
 import type { miniConfig } from './auth/mini-config.js';
 import type { configSchema } from './auth/oauth.js';
@@ -14,9 +17,25 @@ const assets = new Set(['mail.js', 'mail.css', 'mark.svg', 'manrope-cyrillic-wgh
   'manrope-latin-wght-normal.woff2']);
 const routes = {
   GET: /^\/api\/(?:auth\/status|account|max|messages(?:\/[a-zA-Z0-9_-]{1,128})?)$/,
-  POST: /^\/api\/(?:auth\/(?:max|logout|gmail)|max|messages\/saved)$/,
+  POST: /^\/api\/(?:auth\/(?:max|logout|gmail)|max|ai\/(?:consent|sort)|messages\/(?:saved|[a-zA-Z0-9_-]{1,128}\/read))$/,
   PATCH: /^\/api\/messages\/[a-zA-Z0-9_-]{1,128}\/category$/,
 };
+
+const compressBr = promisify(brotliCompress);
+const compressGzip = promisify(gzip);
+
+// Только общая оболочка и ресурсы. Не сжимаем сессии, письма или коды OAuth.
+async function sendPublic(req: Request, res: Response, body: string) {
+  res.vary('Accept-Encoding');
+  const encoding = req.acceptsEncodings('br', 'gzip', 'identity');
+  if (encoding === 'br' || encoding === 'gzip') {
+    const bytes = encoding === 'br'
+      ? await compressBr(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } })
+      : await compressGzip(body);
+    return res.set('Content-Encoding', encoding).send(bytes);
+  }
+  return res.send(body);
+}
 
 export function createMiniApp(db: Database, config: z.infer<typeof configSchema>, mini: z.infer<typeof miniConfig>,
   google?: Parameters<typeof mailRouter>[2]) {
@@ -27,7 +46,7 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
   app.disable('x-powered-by');
   app.disable('etag');
   app.set('trust proxy', (ip: string, hop: number) => hop === 0 && ip === '127.0.0.1');
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     res.set({
       'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -46,10 +65,17 @@ export function createMiniApp(db: Database, config: z.infer<typeof configSchema>
     if (req.headers.host !== host || !req.url.startsWith('/')) return res.sendStatus(404);
     if (req.method === 'GET' && req.path === '/') {
       res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://st.max.ru/js/max-web-app.js; " +
-        "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'");
-      return res.render('mail', { mode: 'max' });
+        "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors https://web.max.ru");
+      const html = await new Promise<string>((resolve, reject) => {
+        res.render('mail', { mode: 'max' }, (error, body) => error ? reject(error) : resolve(body));
+      });
+      return sendPublic(req, res.type('html'), html);
     }
     if (req.method === 'GET' && req.path.startsWith('/assets/') && assets.has(req.path.slice(8))) {
+      if (req.path === '/assets/mail.js' || req.path === '/assets/mail.css') {
+        const body = await readFile('public' + req.path, 'utf8');
+        return sendPublic(req, res.type(req.path.endsWith('.js') ? 'js' : 'css'), body);
+      }
       return res.sendFile(req.path.slice(8), { root: 'public/assets', cacheControl: false },
         error => { if (error && !res.headersSent) res.sendStatus(404); });
     }

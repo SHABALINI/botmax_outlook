@@ -48,12 +48,20 @@ async function run() {
   const secret = randomBytes(32).toString('hex');
   let app: ReturnType<typeof createMiniApp> | undefined;
   let origin = '';
+  let ready = false;
   const server = createServer({ requestTimeout: 30000, headersTimeout: 15000 }, (req, res) => {
     // Заголовки SSH-провайдера нужны для каждого запроса, включая ресурсы и API.
     res.setHeader("Connection", "close");
     if (!app || !prepareRequest(req, origin.slice(8), secret)) {
       res.writeHead(404, { 'Cache-Control': 'no-store' }).end();
       return;
+    }
+    // Не выводим URL, заголовки, данные запуска и содержимое писем.
+    const stage = req.url?.split('?', 1)[0];
+    if (ready && (stage === '/' || stage === '/assets/mail.js' || stage === '/api/auth/max' ||
+        stage === '/api/auth/status' || stage === '/api/messages')) {
+      const started = Date.now();
+      res.once('finish', () => console.log('Mini App', stage, res.statusCode, Date.now() - started, 'мс'));
     }
     app(req, res);
   });
@@ -94,6 +102,7 @@ async function run() {
           await checkMini(origin);
           if (stopping || ssh.killed || ssh.exitCode !== null) return;
           clearTimeout(timeout);
+          ready = true;
           console.log('HTTPS проверен. URL мини-приложения для кабинета MAX');
           console.log(origin);
           console.log('Добавьте в Google Cloud для тестового входа и удалите до остановки туннеля:');

@@ -62,7 +62,7 @@ export function renderRules(profile: Profile, save: () => void) {
   byId('add').hidden = server;
   byId('local-hint').textContent = server
     ? 'Категории общие с ботом. Откройте письмо, чтобы исправить категорию или вернуть автоматический выбор. Метки Gmail не меняются.'
-    : 'В этом профиле правила и исправления хранятся только на устройстве и не влияют на уведомления бота.';
+    : 'Категории и исправления этого профиля действуют только на устройстве. При включённом ИИ настройки категорий передаются для сортировки.';
   byId('add').onclick = server ? null : () => edit(profile, save);
   byId('rules').replaceChildren(...profile.groups.map(item => {
     if (server) {
